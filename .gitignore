@@ -1,0 +1,95 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+Music Stats V2.code-workspace
+
+# Environment & Secrets (NEVER commit)
+.env
+.env.*
+*.env
+.dev.vars
+*.p12
+*.mobileprovision
+*.cer
+*.pem
+*.key
+
+# Unrelated projects & non-source directories
+/toan-tu-duy/
+/artifacts/
+/build/
+/output/
+/StatsReleaseAudits/
+/design/
+/tmp/
+/.wrangler/
+/shortcut-menu-preview.png
+/v1-baseline.sha256.json
+
+# Historical/non-app docs & exports
+/docs/lark-base/
+/docs/reports/
+/docs/session-handoffs/
+/docs/design-prompts/
+
+# Dependencies & caches
+node_modules/
+__pycache__/
+*.pyc
+.npm/
+.eslintcache
+.vite/
+.wrangler/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Server generated/build outputs
+/server/build/
+/server/output/
+/server/scripts/out/
+
+# Legacy wrapper files outside music-stats app
+/zalo-miniapp/.vite/
+/zalo-miniapp/build/
+/zalo-miniapp/build-mac.txt
+
+# App generated builds, previews, & stale duplicate copies
+/zalo-miniapp/music-stats/build/
+/zalo-miniapp/music-stats/dist/
+/zalo-miniapp/music-stats/dist-web/
+/zalo-miniapp/music-stats/dist-ios/
+/zalo-miniapp/music-stats/www/
+/zalo-miniapp/music-stats/artifacts/
+/zalo-miniapp/music-stats/design-handoff/
+/zalo-miniapp/music-stats/previews/
+/zalo-miniapp/music-stats/.openai/
+/zalo-miniapp/music-stats/music-stats-preview.tar.gz
+/zalo-miniapp/music-stats/iphone-preview.html
+/zalo-miniapp/music-stats/mac-preview.html
+/zalo-miniapp/music-stats/offline-download-preview.html
+/zalo-miniapp/music-stats/server/
+/zalo-miniapp/music-stats/shared/
+
+# iOS & macOS native build outputs & generated Capacitor sync output
+/zalo-miniapp/music-stats/ios/build/
+/zalo-miniapp/music-stats/ios/pebble-preview/
+/zalo-miniapp/music-stats/ios/App/build/
+/zalo-miniapp/music-stats/ios/App/build-*/
+/zalo-miniapp/music-stats/ios/App/ios/
+/zalo-miniapp/music-stats/ios/App/App/public/
+/zalo-miniapp/music-stats/ios/App/CapApp-SPM/build/
+/zalo-miniapp/music-stats/ios/App/CapApp-SPM/ios/
+/zalo-miniapp/music-stats/ios/App/CapApp-SPM/.swiftpm/
+**/xcuserdata/
+**/DerivedData/
+*.xcarchive
+*.ipa
+*.app

@@ -1,0 +1,24 @@
+{
+  "name": "music-stats-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply music-stats --local",
+    "db:migrate:remote": "wrangler d1 migrations apply music-stats --remote",
+    "test:library": "node --test tests/libraryXml.test.mjs",
+    "test:artwork": "node --test tests/artwork.test.mjs",
+    "test:lastfm": "node --test tests/lastfmMetadata.test.mjs tests/lastfmSimilar.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261001.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.145.0"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "saxes": "^6.0.0"
+  }
+}

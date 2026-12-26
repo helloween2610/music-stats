@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {transform} from 'esbuild';
+const source=readFileSync('src/lib/discovery.ts','utf8');
+const snippet=source.slice(source.indexOf('export type LyricsIdentity='),source.indexOf('export type SimilarTrack'));
+const js=await transform(`type Lyrics=any; class DiscoveryError extends Error {};
+const cache=new Map(); const discoveryCache={get:(k)=>cache.get(k),set:(k,data)=>cache.set(k,{data})};
+const reusable=()=>true; export const requests=[];
+const discoveryGet=async(path,signal)=>{requests.push(path);return {status:'not_found',source:'test'}};
+${snippet}`,{loader:'ts',format:'esm'});
+const api=await import('data:text/javascript;base64,'+Buffer.from(js.code).toString('base64'));
+test('catalog lyrics use complete identity, cache editions separately, and retain library route',async()=>{
+ const signal=new AbortController().signal;
+ await api.loadLyrics(undefined,signal,{title:'Song',artist:'Band',album:'Studio',duration:240});
+ const url=new URL('https://test'+api.requests[0]);assert.equal(url.pathname,'/lyrics');assert.equal(url.searchParams.get('artist'),'Band');assert.equal(url.searchParams.get('duration'),'240');
+ await api.loadLyrics(undefined,signal,{title:'Song',artist:'Band',album:'Studio',duration:240});assert.equal(api.requests.length,1);
+ await api.loadLyrics(undefined,signal,{title:'Song',artist:'Band',album:'Live',duration:280});assert.equal(api.requests.length,2);
+ await api.loadLyrics('TR123',signal);assert.equal(api.requests[2],'/lyrics/TR123');
+ await assert.rejects(api.loadLyrics(undefined,signal,{title:'Song',artist:''}),/Thiếu tên bài/);
+});

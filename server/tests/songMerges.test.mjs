@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {build} from 'esbuild';
+const built=await build({stdin:{contents:"export {listSongMerges} from './src/songMerges';",resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'esm'});
+const {listSongMerges}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+test('registry shows recorded transfers and explicit aliases, excludes ordinary imports and invalid records',async()=>{
+ const sqlite=new DatabaseSync(':memory:');
+ sqlite.exec(`CREATE TABLE tracks(id TEXT,title TEXT,artist TEXT,album TEXT);
+ CREATE TABLE sync_state(key TEXT,value TEXT,updated_at TEXT);
+ CREATE TABLE aliases(key_artist TEXT,key_title TEXT,key_album TEXT,track_id TEXT,origin TEXT);
+ INSERT INTO tracks VALUES('old','Mercy','VOA','Pirates'),('new','Mercy 1.1','VOA','Pirates');
+ INSERT INTO sync_state VALUES('manual-transfer:mercy','{"source":"old","target":"new"}','2026-12-15 12:00:00'),('manual-merge:bad','bad json','2026-12-15'),('manual-merge:missing','{"source":"absent","target":"new"}','2026-12-15');
+ INSERT INTO aliases VALUES('voa','other name','','new','rule'),('voa','historic name','','new','manual'),('voa','import name','','new','lark'),('voa','import time','','new','lark-time');`);
+ const db={prepare:sql=>({all:async()=>({results:sqlite.prepare(sql).all()})})};
+ const rows=await listSongMerges(db);
+ assert.equal(rows.length,3);assert.equal(rows[0].kind,'transfer');assert.equal(rows[0].sourceTitle,'Mercy');assert.equal(rows[0].targetTitle,'Mercy 1.1');assert.equal(rows[0].targetId,'new');
+ assert.deepEqual(rows.slice(1).map(r=>r.kind),['alias','alias']);
+ assert.equal(sqlite.prepare('SELECT count(*) n FROM tracks').get().n,2);sqlite.close();
+});

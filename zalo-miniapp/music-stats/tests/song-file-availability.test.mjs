@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const compiled=await build({entryPoints:['src/lib/song-file-availability.ts'],bundle:true,write:false,format:'esm',platform:'node',plugins:[{name:'inventory-fixture',setup(b){b.onResolve({filter:/^\.\/ios-bridge$/},()=>({path:'inventory',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`export async function loadNASWaveformInventory(){globalThis.inventoryCalls++;await Promise.resolve();return {links:globalThis.inventoryLinks};}`,loader:'js'}));}}]});
+const store=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].text).toString('base64'));
+test('shared file inventory deduplicates rows, respects album identity and refreshes removals',async()=>{
+ globalThis.inventoryCalls=0;
+ const track={title:'Stand Ablaze',artist:'In Flames',album:'Subterranean'};
+ globalThis.inventoryLinks=[{...track,path:'file.flac'}];
+ await Promise.all(Array.from({length:100},()=>store.refreshSongFileAvailability()));
+ assert.equal(globalThis.inventoryCalls,1);
+ assert.equal(store.hasSongFile(track),true);
+ assert.equal(store.hasSongFile({...track,title:' STAND  ABLAZE '}),true);
+ assert.equal(store.hasSongFile({...track,album:'Live'}),false);
+ assert.equal(store.hasSongFile({...track,artist:'Other artist'}),false);
+ assert.equal(store.hasSongFile({...track,album:'Display grouping',originalAlbum:'Subterranean'}),true);
+ assert.equal(store.hasSongFile({}),false);
+ globalThis.inventoryLinks=[];
+ await store.refreshSongFileAvailability(true);
+ assert.equal(store.hasSongFile(track),false);
+});

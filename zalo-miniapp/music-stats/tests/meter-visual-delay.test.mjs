@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const bundle=await build({entryPoints:['src/lib/meter-visual-delay.ts'],bundle:true,write:false,format:'esm'});
+const code=Buffer.from(bundle.outputFiles[0].text).toString('base64');
+test('visual delay defaults to 250ms, clamps, persists and notifies without changing input clock',async()=>{
+ const values=new Map();globalThis.localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
+ const api=await import('data:text/javascript;base64,'+code);
+ assert.equal(api.readMeterVisualDelay(),250);
+ assert.equal(api.delayedMeterSeconds(10),9.75);
+ assert.equal(api.delayedMeterSeconds(.1),0);
+ let notifications=0;const stop=api.subscribeMeterVisualDelay(()=>notifications++);
+ api.saveMeterVisualDelay(500);assert.equal(api.delayedMeterSeconds(10),9.5);
+ assert.equal(values.get('stats:meter-visual-delay-ms'),'500');
+ api.saveMeterVisualDelay(0);assert.equal(api.delayedMeterSeconds(10),10);
+ api.saveMeterVisualDelay(2000);assert.equal(api.readMeterVisualDelay(),1000);
+ api.saveMeterVisualDelay(-100);assert.equal(api.readMeterVisualDelay(),0);
+ api.saveMeterVisualDelay(NaN);assert.equal(api.readMeterVisualDelay(),250);
+ assert.equal(notifications,5);stop();
+ api.saveMeterVisualDelay(375);assert.equal(notifications,5);
+ const restored=await import('data:text/javascript;base64,'+code+'#reload');
+ assert.equal(restored.readMeterVisualDelay(),375);
+});

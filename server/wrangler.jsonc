@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "stats",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-30",
+  "observability": { "enabled": true },
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "music-stats",
+      "database_id": "170c01d6-cb50-4306-9cdb-d81a497965aa",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Period/native maintenance runs at selected Vietnam hours. Last.fm is disabled.
+  // Release calendar scan starts daily at 07:30 Vietnam time (00:30 UTC).
+  "triggers": { "crons": ["0 * * * *", "30 0 * * *"] },
+  "queues": {
+    "producers": [{ "binding": "LIBRARY_QUEUE", "queue": "music-library-sync" }],
+    "consumers": [{ "queue": "music-library-sync", "max_batch_size": 1, "max_concurrency": 1, "max_retries": 2 }]
+  },
+  "vars": {
+    "LIBRARY_SHARE_ID": "0a9xtCI_k4p8xE7X80C7T4bYg",
+    "LASTFM_USER": "hainguyen2610",
+    // Plays before this date come from the Lark log; from it onward, from Last.fm.
+    "LASTFM_FROM": "2024-12-02",
+    "OPENROUTER_PROMPT_MODEL": "openai/gpt-5.2",
+    "OPENROUTER_IMAGE_MODEL": "openai/gpt-image-2.6-flare"
+  }
+  // Secrets (set with `wrangler secret put`): LASTFM_API_KEY, APP_TOKEN, OPENROUTER_API_KEY
+  // Multi-file sync: SYNC_DATA_URL = Dropbox shared folder URL (downloaded as ZIP).
+  // Or SYNC_FILES_JSON = object mapping the five exact filenames in syncFiles.ts
+  // to individual public iCloud/Dropbox file URLs. Never use signed download URLs.
+  // Without either secret, the existing Library.xml-only iCloud source is preserved.
+}
