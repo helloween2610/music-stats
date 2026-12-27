@@ -1,39 +1,48 @@
 import {maxCurrentStreakDays} from '@/lib/song-streak';
 
-export function CurrentStreakBadge({days,min=2}:{days?:number;min?:number}) {
+export function CurrentStreakBadge({days,min=3}:{days?:number;min?:number}) {
   const n = Number(days) || 0;
-  if (n < min) return null;
-  const maxRef = Math.max(n, maxCurrentStreakDays(), min);
+  const threshold = Math.max(3, min);
+  if (n < threshold) return null;
+  const maxRef = Math.max(n, maxCurrentStreakDays(), threshold);
   const ratio = n / maxRef;
-  const tier = ratio >= 0.85 ? 4 : ratio >= 0.55 ? 3 : ratio >= 0.3 ? 2 : 1;
-  const stroke =
-    tier === 4
-      ? '#ff9538'
-      : tier === 3
-        ? '#f2be5c'
-        : tier === 2
-          ? '#d9c082'
-          : '#b5aea0';
-  const opacity = tier === 4 ? 1 : tier === 3 ? 0.92 : tier === 2 ? 0.78 : 0.62;
+  const count: 1 | 2 | 3 = ratio >= 0.85 ? 3 : ratio >= 0.4 ? 2 : 1;
+  const color = count === 3 ? 'var(--accent, #ffbe00)' : '#f2d88f';
+  const opacity = count === 3 ? 1 : count === 2 ? 0.88 : 0.72;
+  const viewBox = count === 3 ? '0 0 26 24' : count === 2 ? '0 0 19 24' : '0 0 12 24';
+  const width = count === 3 ? '1.08em' : count === 2 ? '0.79em' : '0.5em';
   return (
     <span
-      className={`current-streak-badge is-streak-tier-${tier}`}
-      style={{ color: stroke, opacity }}
+      className={`current-streak-badge is-streak-tier-${count}`}
+      style={{ color, opacity }}
       aria-label={`Đang nghe liên tiếp ${n} ngày`}
-      title={`Chuỗi hiện tại: ${n} ngày${maxRef > min ? ` (cao nhất ${maxRef} ngày)` : ''}`}
+      title={`Chuỗi hiện tại: ${n} ngày${maxRef > threshold ? ` (cao nhất ${maxRef} ngày)` : ''}`}
     >
       <svg
-        viewBox="0 0 16 16"
-        width="1em"
+        viewBox={viewBox}
+        width={width}
         height="1em"
         fill="none"
         stroke="currentColor"
-        strokeWidth={1.6}
+        strokeWidth={2.45}
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
       >
-        <path d="M8.6 1.8c.3 2.1-1.4 3.2-2 4.5-.4 1 0 2.1.7 2.7-.2-.9.3-1.8 1.2-2.2 1.8 1.2 3 2.9 3 4.8a3.8 3.8 0 0 1-7.6 0c0-2.5 1.8-4.5 2.7-6.3.6-1.2 1.2-2.4 2-3.5Z" />
+        {count === 1 && <path d="m3.5 6 6 6-6 6" />}
+        {count === 2 && (
+          <>
+            <path d="m3.5 6 6 6-6 6" />
+            <path d="m10.5 6 6 6-6 6" />
+          </>
+        )}
+        {count === 3 && (
+          <>
+            <path d="m3 6 6 6-6 6" />
+            <path d="m10 6 6 6-6 6" />
+            <path d="m17 6 6 6-6 6" />
+          </>
+        )}
       </svg>
     </span>
   );

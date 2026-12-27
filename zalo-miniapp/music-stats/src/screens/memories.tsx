@@ -18,7 +18,7 @@ export function MemoriesScreen({ vm, c }: { vm: VM; c: Ctx }) {
 
   return (
     <div className="day-replay-screen memories-screen">
-      <div className="settings-tabs settings-primary-tabs" role="tablist" aria-label="Khu vực Memories">
+      <div className="settings-tabs memories-settings-tabs" role="tablist" aria-label="Khu vực Memories">
         <button
           type="button"
           role="tab"

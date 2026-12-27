@@ -1979,6 +1979,7 @@ body.ios-app :is(.screen-playlist .playlist-detail-header,.screen-album .album-d
 .period-list-setting button[aria-pressed="true"] { background:var(--accent); color:var(--ink); font-weight:600; }
 .settings-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px; margin:12px var(--screen-gutter) 2px; padding:3px; border:1px solid var(--line); border-radius:10px; background:var(--surface-soft); }
 .settings-tabs.settings-primary-tabs { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.settings-tabs.memories-settings-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); margin:0; }
 .settings-tabs button { min-width:0; min-height:38px; padding:4px 2px; border:0; border-radius:7px; background:transparent; color:var(--text2); font:inherit; font-size:12px; font-weight:600; white-space:nowrap; }
 .settings-tabs button.on { background:var(--accent); color:var(--ink); }
 .appearance-settings { margin:12px var(--screen-gutter); overflow:hidden; }
@@ -5833,13 +5834,13 @@ body .trend-focus-cards > .trend-focus-card { text-align:center; }
 .album-grid .collection-streak-metrics { flex-direction:row; align-items:center; justify-content:flex-start; gap:6px; }
 .artist-grid .collection-streak-metrics { flex-direction:row; align-items:center; justify-content:center; gap:6px; }
 
-// Current streak renders as a compact 10px outline flame icon matching neighboring lifecycle icons.
-.current-streak-badge { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; font-size:10px; line-height:1; vertical-align:middle; align-self:center; padding:0; }
+// Current streak renders as a compact 9.5px outline icon matching neighboring lifecycle icons.
+.current-streak-badge { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; font-size:9.5px; line-height:1; vertical-align:middle; align-self:center; padding:0; }
 .current-streak-badge svg { display:block; }
-:is(.artist-tile,.album-tile) .current-streak-badge { font-size:var(--type-caption,10px); }
-body[data-interface-version="3"] :is(.list-display-artist,.list-display-album) .current-streak-badge { font-size:var(--list-metadata-size,10px); }
+:is(.artist-tile,.album-tile) .current-streak-badge { font-size:calc(var(--type-caption,10px) * 0.95); }
+body[data-interface-version="3"] :is(.list-display-artist,.list-display-album) .current-streak-badge { font-size:calc(var(--list-metadata-size,10px) * 0.95); }
 .today-artist-name-line { align-items:baseline!important; }
-.today-artist-name-line .current-streak-badge { font-size:10px; align-self:baseline; transform:translateY(1.5px); padding-bottom:0; }
+.today-artist-name-line .current-streak-badge { font-size:9.5px; align-self:baseline; transform:translateY(1.5px); padding-bottom:0; }
 :is(.song-title-line,.song-config-row) .current-streak-badge { align-self:baseline; transform:translateY(1.5px); padding-bottom:0; }
 
 /* ── F23 Playlist Evolution ─────────────────────────────────────────── */
@@ -6141,7 +6142,7 @@ body[data-interface-version="3"] :is(.list-display-artist,.list-display-album) .
   display: inline-flex;
   align-items: center;
   align-self: center;
-  font-size: 11px;
+  font-size: 10.5px;
   transform: none;
   padding: 0;
 }

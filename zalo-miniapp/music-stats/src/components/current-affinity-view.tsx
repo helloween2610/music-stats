@@ -49,7 +49,7 @@ export function CurrentAffinityView({
   const [error, setError] = useState<string | null>(null);
   const [usedCache, setUsedCache] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
-  const [rawPlays, setRawPlays] = useState<AffinityRawPlay[]>([]);
+  const [rawRows, setRawRows] = useState<any[]>([]);
   const [earliestDataDate, setEarliestDataDate] = useState<string>('2024-04-01');
   const [playBusy, setPlayBusy] = useState(false);
 
@@ -74,14 +74,57 @@ export function CurrentAffinityView({
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     setError(null);
     setUsedCache(false);
 
     const apiPath = `/insights/affinity?asOf=${encodeURIComponent(effectiveDate)}&v=2`;
 
-    const normalizeRows = (rows: any[]): AffinityRawPlay[] =>
-      rows.map((row: any, idx: number) => {
+    const load = async () => {
+      let hydratedFromCache = false;
+      const cached = await getSavedData(apiPath).catch(() => null);
+      if (cancelled) return;
+      if (Array.isArray(cached?.rows) && cached.rows.length > 0) {
+        if (typeof cached?.earliestDataDate === 'string' && cached.earliestDataDate) {
+          setEarliestDataDate(cached.earliestDataDate);
+        }
+        setRawRows(cached.rows);
+        setLoading(false);
+        hydratedFromCache = true;
+      } else {
+        setLoading(true);
+      }
+
+      try {
+        const res = await getFresh(apiPath);
+        if (cancelled) return;
+        if (typeof res?.earliestDataDate === 'string' && res.earliestDataDate) {
+          setEarliestDataDate(res.earliestDataDate);
+        }
+        setRawRows(Array.isArray(res?.rows) ? res.rows : []);
+        setUsedCache(false);
+        setLoading(false);
+      } catch {
+        if (cancelled) return;
+        if (hydratedFromCache) {
+          setUsedCache(true);
+          setLoading(false);
+        } else {
+          setRawRows([]);
+          setError('Chưa tải được bảng Yêu thích hiện tại.');
+          setLoading(false);
+        }
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveDate, reloadTick]);
+
+  const rawPlays = useMemo<AffinityRawPlay[]>(
+    () =>
+      rawRows.map((row: any, idx: number) => {
         const tid = row?.track_id ? String(row.track_id) : null;
         const rawTitle = String(row?.track_title || row?.title || '').trim();
         const rawArtist = String(row?.track_artist || row?.artist || '').trim();
@@ -111,40 +154,9 @@ export function CurrentAffinityView({
               ? Number(row.rank_weight)
               : lib?.rankWeight ?? lib?.rank_weight ?? 1,
         };
-      });
-
-    const load = async () => {
-      try {
-        const res = await getFresh(apiPath);
-        if (cancelled) return;
-        if (typeof res?.earliestDataDate === 'string' && res.earliestDataDate) {
-          setEarliestDataDate(res.earliestDataDate);
-        }
-        setRawPlays(normalizeRows(Array.isArray(res?.rows) ? res.rows : []));
-        setLoading(false);
-      } catch {
-        const cached = await getSavedData(apiPath).catch(() => null);
-        if (cancelled) return;
-        if (Array.isArray(cached?.rows)) {
-          if (typeof cached?.earliestDataDate === 'string' && cached.earliestDataDate) {
-            setEarliestDataDate(cached.earliestDataDate);
-          }
-          setRawPlays(normalizeRows(cached.rows));
-          setUsedCache(true);
-          setLoading(false);
-        } else {
-          setRawPlays([]);
-          setError('Chưa tải được bảng Yêu thích hiện tại.');
-          setLoading(false);
-        }
-      }
-    };
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [effectiveDate, reloadTick, trackById, trackByArtistTitle]);
+      }),
+    [rawRows, trackById, trackByArtistTitle, effectiveDate],
+  );
 
   const result = useMemo(
     () => buildCurrentAffinity(effectiveDate, rawPlays, { earliestDataDate, windowDays: AFFINITY_WINDOW_DAYS }),
@@ -363,10 +375,10 @@ export function CurrentAffinityView({
     document.body,
   );
 
-  // Compact Today card — matches Top songs · 15 ngày styling directly
+  // Compact Today card — matches Top songs · 30 ngày styling directly
   if (compact) {
-    if (loading || error || result.ranked.length === 0) return null;
-    const topItems = result.ranked.slice(0, 5);
+    if ((loading && rawRows.length === 0) || error || visibleRanked.length === 0) return null;
+    const topItems = visibleRanked.slice(0, 5);
     return (
       <div className="affinity-today-block">
         <SecLink
@@ -414,12 +426,12 @@ export function CurrentAffinityView({
         </div>
         <div className="lifecycle-legend-list">
           {[
-            { label: 'Tần suất', weight: '30đ', color: '#f2d88f', desc: 'Số lượt nghe trong 15 ngày theo thang log so với bài nghe nhiều nhất kỳ (tối thiểu 8 lượt).' },
-            { label: 'Số ngày nghe', weight: '20đ', color: '#9fd0a8', desc: 'Số ngày khác nhau có nghe bài — đạt điểm tối đa từ 8 ngày trở lên (ưu tiên nghe đều hơn nghe dồn).' },
-            { label: 'Chủ động', weight: '20đ', color: '#86cfe0', desc: 'Tỷ lệ lượt bạn tự bấm Phát / chọn bài so với để nhạc tự phát nối tiếp.' },
-            { label: 'Gần đây', weight: '15đ', color: '#c4b5fd', desc: 'Mới nghe hôm nay được điểm tối đa, càng nhiều ngày chưa nghe điểm càng giảm.' },
+            { label: 'Chủ động', weight: '30đ', color: '#86cfe0', desc: 'Tỷ lệ lượt bạn tự bấm Phát / chọn bài so với tự phát nối tiếp (đạt tối đa từ ~50% chủ động trở lên).' },
+            { label: 'Tần suất', weight: '20đ', color: '#f2d88f', desc: 'Số lượt nghe trong 15 ngày theo thang log so với bài nghe nhiều nhất kỳ (tối thiểu 8 lượt).' },
+            { label: 'Số ngày nghe', weight: '15đ', color: '#9fd0a8', desc: 'Số ngày khác nhau có nghe bài — đạt điểm tối đa từ 8 ngày trở lên (ưu tiên nghe đều hơn nghe dồn).' },
+            { label: 'Nghe lặp', weight: '15đ', color: '#f2b880', desc: 'Tỷ lệ bật lại cùng một bài nhiều lần trong cùng một ngày (đạt tối đa từ 50% lượt lặp trở lên).' },
+            { label: 'Gần đây', weight: '10đ', color: '#c4b5fd', desc: 'Mới nghe hôm nay được điểm tối đa, càng nhiều ngày chưa nghe điểm càng giảm.' },
             { label: 'Xu hướng', weight: '10đ', color: '#6ee7a8', desc: 'So 15 ngày này với 15 ngày trước: bài mới nổi hoặc đang tăng mạnh sẽ đạt điểm cao.' },
-            { label: 'Nghe lặp', weight: '5đ', color: '#f2b880', desc: 'Thưởng thêm khi bạn bật lại cùng một bài nhiều lần trong cùng một ngày.' },
           ].map(item => (
             <div key={item.label} className="lifecycle-legend-row">
               <span

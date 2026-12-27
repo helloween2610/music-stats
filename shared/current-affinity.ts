@@ -103,12 +103,12 @@ const COMPONENT_LABELS: Record<AffinityComponentKey, string> = {
 };
 
 const WEIGHTS: Record<AffinityComponentKey, number> = {
-  frequency: 30,
-  activeDays: 20,
-  intent: 20,
-  recency: 15,
+  intent: 30,
+  frequency: 20,
+  activeDays: 15,
+  repeat: 15,
+  recency: 10,
   trend: 10,
-  repeat: 5,
 };
 
 function clip(x: number): number {
@@ -274,11 +274,13 @@ function computeWindowItems(
     const freqVal = clip(Math.log1p(n) / Math.log1p(freqCap));
     const daysVal = clip(a / daysTarget);
     const intentAvailable = n > 0 && intentCoverage >= 0.7;
-    const intentVal = intentAvailable ? clip(agg.intentionalCount / agg.knownIntentCount) : null;
-    const recencyVal = Math.pow(2, -g / 7);
+    const intentRate = intentAvailable ? agg.intentionalCount / agg.knownIntentCount : 0;
+    const intentVal = intentAvailable ? clip(Math.sqrt(intentRate / 0.5)) : null;
+    const recencyVal = Math.pow(2, -g / 5);
     const trendAvailable = hasFullP30;
     const trendVal = trendAvailable ? clip(0.5 + (n - p) / (2 * Math.max(4, n + p))) : null;
-    const repeatVal = clip((n - a) / Math.max(1, n));
+    const repeatRate = (n - a) / Math.max(1, n);
+    const repeatVal = clip(repeatRate / 0.5);
 
     const rawComponents: Array<{
       key: AffinityComponentKey;

@@ -108,10 +108,10 @@ export function SongTitle({ title, tone = 'gray', items, large = false, trackNum
         <span className="song-title-tail">
           {duration && <MetadataHelp item={duration}><span className={`song-duration num tone-${duration.tone || 'gray'}`} aria-description={`Độ dài bài hát: ${duration.text}`} aria-label={`Độ dài bài hát: ${duration.text}`}>{duration.text}</span></MetadataHelp>}
           {beforeIcons}
-          <CurrentStreakBadge days={currentStreakDays}/>
           {!hideLongevityIcons && <SongLongevityIcons trackId={trackId} rankWeight={rankWeight}/>}
           {availability}
           {after}
+          <CurrentStreakBadge days={currentStreakDays}/>
         </span>
       )}
     </div>;
@@ -122,8 +122,8 @@ export function SongTitle({ title, tone = 'gray', items, large = false, trackNum
     {rating ? <MetadataHelp item={{...rating,detail:title}}>{name}</MetadataHelp> : name}
     {duration && <MetadataHelp item={duration}><span className={`song-duration num tone-${duration.tone || 'gray'}`} aria-description={`Độ dài bài hát: ${duration.text}`} aria-label={`Độ dài bài hát: ${duration.text}`}>{duration.text}</span></MetadataHelp>}
     {beforeIcons}
-    <CurrentStreakBadge days={currentStreakDays}/>
     {!hideLongevityIcons && <SongLongevityIcons trackId={trackId} rankWeight={rankWeight}/>}
+    <CurrentStreakBadge days={currentStreakDays}/>
     {availability}
     {after}
   </div>;
