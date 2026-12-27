@@ -11,6 +11,7 @@ import {MemoryAnchorEditorModal} from '@/components/memory-anchors-view';
 import {RankingSimulatorView} from '@/components/ranking-simulator-view';
 import {useArtistEraMilestones} from '@/components/era-milestone-footer';
 import {SongMergeSettings} from '@/components/song-merge-settings';
+import {ExcessPlaysSettings} from '@/components/excess-plays-settings';
 import {DataIntegrityPanel} from '@/components/data-integrity-panel';
 import {ArtistFormationYear} from '@/components/artist-formation';
 import {listMetadataKey} from '@/lib/list-display';
@@ -32,7 +33,7 @@ import { loadNASWaveformInventory, loadNASWaveformStatus, reindexNASWaveformFold
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LyricsSection } from "./discovery";
 import { AppleMusicArtwork } from '@/components/apple-music-artwork';
-import { MusicMetadata, SongRankingBadges, SongTitle } from "@/components/music-metadata";
+import { LastPlayedText, MusicMetadata, SongRankingBadges, SongTitle } from "@/components/music-metadata";
 import { CAN_WRITE } from '@/config';
 import { BONUS_RULES, bonusHours, bonusRuleLabel, formatBonusEvidenceSummary, loadBonusSettings, loadBonusTrack, normalizeBonusSettings, normalizeBonusTotals, revokeBonus, saveBonusSetting, type BonusSettings } from '@/lib/bonus';
 import { getFresh, rememberArtistArtwork, getSavedData, invalidate, postJson } from '@/lib/api';
@@ -1276,9 +1277,13 @@ export function LibraryScreen({ vm, c }: P) {
               <div style={{ height: 0.5, background: "var(--line)", marginLeft: 16 }} />
               <NASWaveformSettings notify={c.ptoast}/>
             </div>
-            <SongMergeSettings c={c}/>
             <div className="cap">Kiểm tra toàn vẹn dữ liệu</div>
-            <div className="group"><DataIntegrityPanel /></div>
+            <div className="group data-check-group">
+              <ExcessPlaysSettings c={c} notify={c.ptoast} embedded />
+              <div style={{ height: 0.5, background: "var(--line)" }} />
+              <DataIntegrityPanel />
+            </div>
+            <SongMergeSettings c={c}/>
           </>}
 
           {settingsTab==='display'&&<>
@@ -1299,9 +1304,6 @@ export function LibraryScreen({ vm, c }: P) {
           </>}
 
           {settingsTab==='ranking'&&<>
-            <div className="cap">Thưởng / trừ</div>
-            <BonusSettingsPanel notify={c.ptoast} c={c}/>
-
             <div className="cap">Song ranking</div>
             <AllTimeRankingFormulaSettings notify={c.ptoast} />
 
@@ -1379,20 +1381,12 @@ export function SongScreen({ vm, c }: P) {
   },[s.tid,c.id,longevitySummary]);
   const [lifecycleLegendOpen, setLifecycleLegendOpen] = useState(false);
   const lifecycleTitleBadge = useTrackLifecycleBadge(String(s.tid || c.id || '') || undefined);
-  const SHOW_DETAIL_LIFECYCLE = new Set<SongLifecycleState>(['peak', 'growing', 'revival', 'discovery', 'evergreen']);
-  const isAccompaniedTrack = (() => {
-    const rw = Number(s.rankWeight ?? s.rank_weight);
-    return rw === 0.25 || rw === 0.5 || rw === 0.75;
-  })();
-  const visibleTitleLongevity=longevitySummary.matchedLabels.filter(
-    l=>(l.id==='Obsession' && !isAccompaniedTrack)||l.id==='Seasonal',
-  );
+  const SHOW_DETAIL_LIFECYCLE = new Set<SongLifecycleState>(['obsession', 'peak', 'growing', 'revival', 'discovery', 'evergreen']);
+  const visibleTitleLongevity=longevitySummary.matchedLabels.filter(l=>l.id==='Seasonal');
   const hasDetailLifecycle = Boolean(lifecycleTitleBadge && SHOW_DETAIL_LIFECYCLE.has(lifecycleTitleBadge.state));
-  const detailTrait = visibleTitleLongevity.find(
-    l => !(hasDetailLifecycle && lifecycleTitleBadge?.state === 'evergreen' && l.id === 'Obsession'),
-  );
-  const detailTraitColor = detailTrait?.id === 'Obsession' ? '#c4b5fd' : detailTrait?.id === 'Seasonal' ? '#7dd3fc' : undefined;
-  const detailTraitGlyph = detailTrait?.id === 'Obsession' ? '✦' : detailTrait?.icon;
+  const detailTrait = visibleTitleLongevity[0];
+  const detailTraitColor = detailTrait?.id === 'Seasonal' ? '#7dd3fc' : undefined;
+  const detailTraitGlyph = detailTrait?.icon;
   const longevityTitleIcons = (hasDetailLifecycle || detailTrait) ? (
     <>
       <span
@@ -1530,7 +1524,6 @@ export function SongScreen({ vm, c }: P) {
         <ListeningMilestonesSection
           entityKind="song"
           entityId={String(s.tid || c.id)}
-          hideObsession={isAccompaniedTrack}
           entityTitle={s.title}
           fallbackTotalPlays={Number(s.allPlays ?? s.plays ?? 0)}
           fallbackDurationSec={Number(s.allPlays ?? s.plays ?? 0) * Number(s.duration_s || 0)}
@@ -1705,7 +1698,7 @@ export function ArtistScreen({ vm, c }: P) {
         </AppleMusicArtwork>
         <div className="artist-detail-header-summary">
           <div className="artist-detail-header-copy">
-            <ShortcutTarget entity={artistEntity}><div className={`pretty tone-${a.titleTone || "gray"}`}>{a.name} <CurrentStreakBadge days={a.currentStreakDays} min={3}/></div></ShortcutTarget>
+            <ShortcutTarget entity={artistEntity}><div className={`pretty tone-${a.titleTone || "gray"}`}>{a.name} <CurrentStreakBadge days={a.currentStreakDays} min={3} kind="artist"/></div></ShortcutTarget>
             <div className="artist-header-mobile-metadata"><MusicMetadata items={[
               {text:`${vn(Number(a.trackCount)||sourceArtistSongs.length)}♪`,title:'Tổng số bài trong thư viện',tone:'gray',formationArtist:artistEntity.metadata?.find(item=>listMetadataKey(item)==='tracks')?.formationArtist},
               ...(artistEntity.metadata||[]).filter(item=>['added','lastPlayed'].includes(listMetadataKey(item))),
@@ -1815,7 +1808,7 @@ function ArtistHeadingMenu<T extends string>({label,icon,value,activeLabel,optio
 
 function ArtistLastPlayed({ row }: { row: Any }) {
   const value = row.last_played;
-  return <div className="song-metrics num artist-last-played"><span style={value ? { color: lastPlayedColor(value) } : undefined}>{value ? `▷${elapsedAgeLabel(value)}` : '—'}</span></div>;
+  return <div className="song-metrics num artist-last-played"><span style={value ? { color: lastPlayedColor(value) } : undefined}>{value ? <LastPlayedText text={`▷${elapsedAgeLabel(value)}`}/> : '—'}</span></div>;
 }
 
 function useAppleArtistAlbums(artist: string, autoOpen = false) {

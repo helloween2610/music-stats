@@ -7,6 +7,7 @@ import { CurrentAffinityView } from '@/components/current-affinity-view';
 import { PersonalRecordsView } from '@/components/personal-records-view';
 import { OnThisDayView, OnThisMonthView } from '@/components/on-this-day-view';
 import { SongLifecyclePanel } from '@/components/song-lifecycle-panel';
+import { LastPlayedText } from '@/components/music-metadata';
 
 const LazyMusicalErasPanel = lazy(() =>
   import('@/components/musical-eras-panel').then(m => ({ default: m.MusicalErasPanel })),
@@ -1019,7 +1020,7 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
                                             style={lastPlayed?.color ? { color: lastPlayed.color } : undefined}
                                             aria-description={lastPlayed ? `Lần nghe cuối: ${lastPlayed.detail || lastPlayed.text}` : 'Chưa có lần nghe'}
                                           >
-                                            {lastPlayed?.text || '—'}
+                                            {lastPlayed?.text ? <LastPlayedText text={lastPlayed.text} /> : '—'}
                                           </span>
                                         </div>
                                       }
@@ -1174,7 +1175,7 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
                               style={lastPlayed?.color ? { color: lastPlayed.color } : undefined}
                               aria-description={lastPlayed ? `Lần nghe cuối: ${lastPlayed.detail || lastPlayed.text}` : 'Chưa có lần nghe'}
                             >
-                              {lastPlayed?.text || '—'}
+                              {lastPlayed?.text ? <LastPlayedText text={lastPlayed.text} /> : '—'}
                             </span>
                           </div>
                         }
@@ -1282,7 +1283,7 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
                           right={
                             <div className="song-metrics num playlist-last-played">
                               <span style={lastPlayed?.color ? { color: lastPlayed.color } : undefined}>
-                                {lastPlayed?.text || '—'}
+                                {lastPlayed?.text ? <LastPlayedText text={lastPlayed.text} /> : '—'}
                               </span>
                             </div>
                           }

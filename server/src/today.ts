@@ -871,6 +871,7 @@ export async function songLifecycleQuery(env: Env, asOf: string, entityId?: stri
   }
 
   const countsByState: Record<SongLifecycleState, number> = {
+    obsession: 0,
     peak: 0,
     growing: 0,
     revival: 0,

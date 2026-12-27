@@ -163,6 +163,7 @@ struct NativeCompletedPlayEvent: Codable {
     var startReason: String? = nil
     var startIntentId: String? = nil
     var sourcePosition: Int? = nil
+    var inLibrary: Bool? = nil
 }
 
 struct DurablePlaybackObservation: Codable {
@@ -759,6 +760,12 @@ final class PebbleMusicBridge {
             return false
         }
         return control(action)
+    }
+
+    func discardStopAfterQueue() {
+        guard stopAfterQueue != nil, !stopAfterChanging else { return }
+        try? saveStopAfter(nil)
+        StatsPlayerDiagnostics.shared.record("stop-after-discarded", ["reason": "new-playback"])
     }
 
     private let player = MPMusicPlayerController.systemMusicPlayer
@@ -3523,6 +3530,9 @@ final class PebbleMusicBridge {
         let artist = item.artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !title.isEmpty, !artist.isEmpty else { return }
         let key = Self.trackKey(artist: artist, album: item.albumTitle, title: title)
+        let libraryReady = !libraryItemsByID.isEmpty || !libraryTrackKeys.isEmpty
+        let itemInLibrary = isInLibrary(item, key: key)
+        if libraryReady && !itemInLibrary { return }
         let duration = item.playbackDuration.isFinite ? max(0, Int(item.playbackDuration.rounded())) : 0
         let event = NativeCompletedPlayEvent(
             eventId: eventID ?? UUID().uuidString.lowercased(),
@@ -3540,7 +3550,8 @@ final class PebbleMusicBridge {
                 ? "mpmedia-lastPlayedDate-completion" : nil,
             startReason: intent?.startReason,
             startIntentId: intent?.intentId,
-            sourcePosition: intent?.source.sourceIndex
+            sourcePosition: intent?.source.sourceIndex,
+            inLibrary: itemInLibrary ? true : nil
         )
         var events = nativeCompletedPlayEvents()
         if !events.contains(where: { $0.eventId == event.eventId }) { events.append(event) }

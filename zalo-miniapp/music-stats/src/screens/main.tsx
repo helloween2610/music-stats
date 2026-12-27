@@ -1,5 +1,6 @@
 import {CurrentAffinityView} from '@/components/current-affinity-view';
 import {CurrentStreakBadge} from '@/components/current-streak-badge';
+import {currentSongStreakDays} from '@/lib/song-streak';
 import {SongLifecyclePanel} from '@/components/song-lifecycle-panel';
 import {ThroneAndRacesPanel} from '@/components/throne-and-races-panel';
 import {fixedAlbumCover} from '@/lib/album-cover-artwork';
@@ -50,7 +51,7 @@ const LazyMusicalErasPanel = lazy(() => import('@/components/musical-eras-panel'
 const LazyBonusDashboardView = lazy(() => import('@/components/bonus-dashboard').then(m => ({ default: m.BonusDashboardView })));
 import { RecentAlbumYear } from '@/components/recent-album-year';
 import { Ctx, VM } from "@/vm";
-import { MetadataValue, MusicMetadata, SongDownloadAvailability, SongLongevityIcons, SongRankingBadges, SongTitle, compactPlays } from "@/components/music-metadata";
+import { LastPlayedText, MetadataValue, MusicMetadata, SongDownloadAvailability, SongLongevityIcons, SongRankingBadges, SongTitle, compactPlays } from "@/components/music-metadata";
 import { MonthWeeksChart } from "@/lib/month-weeks";
 import { ChartCard, EmptyState, EndOfPage, Flags, Legend, PartRows, SampleChip, ScopeTabs, Sec, SecLink, SecSide, SegTabs, Thumb } from "@/components/ui";
 import { vnDate, type NowPlayingTrack } from '@/lib/discovery';
@@ -387,7 +388,7 @@ export function TodayScreen({ vm, c }: P) {
             </div>
             <div className="today-artist-name-line">
               <div className={`today-artist-name tone-${r.titleTone || "gray"}`} aria-description={r.name}>{r.name}</div>
-              <Flags hot={r.hot} cold={r.cold} /><CurrentStreakBadge days={r.currentStreakDays} min={3}/>
+              <Flags hot={r.hot} cold={r.cold} /><CurrentStreakBadge days={r.currentStreakDays} min={3} kind="artist"/>
             </div>
           </div>;
           return (
@@ -578,8 +579,9 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
     const content=keys.flatMap(key=>{
       if(key==='title'){
         const songTrackId=String(r.tid || r.id || r.track_id || '') || undefined;
-        if(zone==='right')return [<span key="title" className={`song-zone-title ell tone-${songTitleTone(r)}`}>{r.title}</span>,...(macInlineConfiguredDuration?[<MetadataHelp key="duration-inline" item={configuredInlineDuration![0]}><span data-meta-key="duration" style={configuredDurationItem?.color?{color:configuredDurationItem.color}:undefined} className={`song-zone-text song-duration num tone-${configuredDurationItem?.tone||durationTone(configuredDurationSeconds,0)}`} aria-description={configuredDurationItem?.detail||configuredDurationText}>{configuredDurationText}</span></MetadataHelp>,inlineRankingInDuration&&<span key="rankingStatus-inline" className="song-ranking-status-slot">{rankingBadges}</span>,<SongLongevityIcons key="longevity-inline" trackId={songTrackId} rankWeight={r.rankWeight ?? r.rank_weight}/>,showCurrentStreakBadge&&<CurrentStreakBadge key="current-streak-inline" days={r.currentStreakDays}/>,<SongDownloadAvailability key="downloadAvailability-inline" isCloudItem={r.isCloudItem}/>].filter(Boolean) : [])];
-        return [<SongTitle key="title" trackId={songTrackId} rankWeight={r.rankWeight ?? r.rank_weight} hideLongevityIcons={Boolean(configuredDurationZone && !macInlineConfiguredDuration)} currentStreakDays={showCurrentStreakBadge && (macInlineConfiguredDuration || !configuredDurationZone)?r.currentStreakDays:undefined} beforeIcons={inlineRankingInDuration && macInlineConfiguredDuration ? <span className="song-ranking-status-slot">{rankingBadges}</span> : undefined} title={r.title} tone={songTitleTone(r)} items={configuredInlineDuration} availability={macInlineConfiguredDuration?downloadAvailability:undefined} trackNumber={showAlbumTrackPosition||configuredHasIndex?undefined:r.trackNumber}/>];
+        const resolvedStreak=r.currentStreakDays ?? (songTrackId ? currentSongStreakDays(songTrackId) : 0);
+        if(zone==='right')return [<span key="title" className={`song-zone-title ell tone-${songTitleTone(r)}`}>{r.title}</span>,...(macInlineConfiguredDuration?[<MetadataHelp key="duration-inline" item={configuredInlineDuration![0]}><span data-meta-key="duration" style={configuredDurationItem?.color?{color:configuredDurationItem.color}:undefined} className={`song-zone-text song-duration num tone-${configuredDurationItem?.tone||durationTone(configuredDurationSeconds,0)}`} aria-description={configuredDurationItem?.detail||configuredDurationText}>{configuredDurationText}</span></MetadataHelp>,inlineRankingInDuration&&<span key="rankingStatus-inline" className="song-ranking-status-slot">{rankingBadges}</span>,<SongLongevityIcons key="longevity-inline" trackId={songTrackId} rankWeight={r.rankWeight ?? r.rank_weight}/>,showCurrentStreakBadge&&<CurrentStreakBadge key="current-streak-inline" days={resolvedStreak}/>,<SongDownloadAvailability key="downloadAvailability-inline" isCloudItem={r.isCloudItem}/>].filter(Boolean) : [])];
+        return [<SongTitle key="title" trackId={songTrackId} rankWeight={r.rankWeight ?? r.rank_weight} hideLongevityIcons={Boolean(configuredDurationZone && !macInlineConfiguredDuration)} currentStreakDays={showCurrentStreakBadge && (macInlineConfiguredDuration || !configuredDurationZone)?resolvedStreak:0} beforeIcons={inlineRankingInDuration && macInlineConfiguredDuration ? <span className="song-ranking-status-slot">{rankingBadges}</span> : undefined} title={r.title} tone={songTitleTone(r)} items={configuredInlineDuration} availability={macInlineConfiguredDuration?downloadAvailability:undefined} trackNumber={showAlbumTrackPosition||configuredHasIndex?undefined:r.trackNumber}/>];
       }
       if(key==='rankingStatus')return !inlineRankingInDuration && rankingBadges?[<span key="rankingStatus" className="song-ranking-status-slot">{rankingBadges}</span>]:[];
       if(key==='index')return listIndex!=null?[<span key="index" className="song-list-index num">{listIndex}.</span>]:[];
@@ -594,7 +596,9 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
         const item=configuredDurationItem;
         const seconds=configuredDurationSeconds;
         const text=configuredDurationText;
-        return text?[<MetadataHelp key="duration" item={item||{title:'Độ dài bài hát',text}}><span data-meta-key="duration" style={item?.color?{color:item.color}:undefined} className={`song-zone-text song-duration num tone-${item?.tone||durationTone(seconds,0)}`} aria-description={item?.detail||text}>{text}</span></MetadataHelp>,inlineRankingInDuration&&<span key="rankingStatus-duration" className="song-ranking-status-slot">{rankingBadges}</span>,<SongLongevityIcons key="longevity" trackId={String(r.tid || r.id || r.track_id || '') || undefined} rankWeight={r.rankWeight ?? r.rank_weight}/>,showCurrentStreakBadge&&<CurrentStreakBadge key="current-streak" days={r.currentStreakDays}/>,<SongDownloadAvailability key="downloadAvailability" isCloudItem={r.isCloudItem}/>].filter(Boolean):[];
+        const durTrackId=String(r.tid || r.id || r.track_id || '') || undefined;
+        const durStreak=r.currentStreakDays ?? (durTrackId ? currentSongStreakDays(durTrackId) : 0);
+        return text?[<MetadataHelp key="duration" item={item||{title:'Độ dài bài hát',text}}><span data-meta-key="duration" style={item?.color?{color:item.color}:undefined} className={`song-zone-text song-duration num tone-${item?.tone||durationTone(seconds,0)}`} aria-description={item?.detail||text}>{text}</span></MetadataHelp>,inlineRankingInDuration&&<span key="rankingStatus-duration" className="song-ranking-status-slot">{rankingBadges}</span>,<SongLongevityIcons key="longevity" trackId={durTrackId} rankWeight={r.rankWeight ?? r.rank_weight}/>,showCurrentStreakBadge&&<CurrentStreakBadge key="current-streak" days={durStreak}/>,<SongDownloadAvailability key="downloadAvailability" isCloudItem={r.isCloudItem}/>].filter(Boolean):[];
       }
       if(key==='rankHistory')return r.spark?[<div key="rankHistory" className="rising-song-chart song-history-metadata" aria-description={r.rankHistoryNote} aria-label={r.rankHistoryNote}>{r.spark}</div>]:[];
       if(key==='artist')return r.artist?[<MetadataHelp key="artist" item={{title:'Màu nghệ sĩ',text:r.artist}}><span className={`song-zone-text ell tone-${r.artistTone||'gray'}`}>{r.artist}</span></MetadataHelp>]:[];
@@ -638,7 +642,7 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
     <div className={`song-copy${twoLine?' song-copy-two-line':''}`}>
       {configuredZones?<>{renderConfiguredZone('row1')}{renderConfiguredZone('row2')}{renderConfiguredZone('row3')}</>:<>
       {!twoLine&&!hideArtist && metadataSet.has('artist') && <MetadataHelp item={{title:'Màu nghệ sĩ',text:r.artist}}><div className={`song-artist-line sub13 ell tone-${r.artistTone || 'gray'}`}>{showListRank && Number.isInteger(r.rank) && r.rank > 0 && <span className="song-list-number num">{r.rank}.</span>}<span className="ell">{r.artist}</span></div></MetadataHelp>}
-      <SongTitle trackId={String(r.tid || r.id || r.track_id || '') || undefined} rankWeight={r.rankWeight ?? r.rank_weight} currentStreakDays={showCurrentStreakBadge?r.currentStreakDays:undefined} title={r.title} tone={songTitleTone(r)} items={metadataSet.has('duration') ? metadata : metadata?.filter((m:Any)=>m.title!=='Độ dài bài hát')} trackNumber={showAlbumTrackPosition ? undefined : r.trackNumber} availability={metadataSet.has('duration')?downloadAvailability:undefined} beforeIcons={metadataSet.has('rankingStatus')?rankingBadges:undefined} after={albumFileIndicator?<>{inlineMembership&&<MusicMetadata items={[inlineMembership]}/>}<SongFileIndicator track={r}/></>:undefined}/>
+      <SongTitle trackId={String(r.tid || r.id || r.track_id || '') || undefined} rankWeight={r.rankWeight ?? r.rank_weight} currentStreakDays={showCurrentStreakBadge?r.currentStreakDays:0} title={r.title} tone={songTitleTone(r)} items={metadataSet.has('duration') ? metadata : metadata?.filter((m:Any)=>m.title!=='Độ dài bài hát')} trackNumber={showAlbumTrackPosition ? undefined : r.trackNumber} availability={metadataSet.has('duration')?downloadAvailability:undefined} beforeIcons={metadataSet.has('rankingStatus')?rankingBadges:undefined} after={albumFileIndicator?<>{inlineMembership&&<MusicMetadata items={[inlineMembership]}/>}<SongFileIndicator track={r}/></>:undefined}/>
       {(showSecondary||!hideMetadata||!albumFileIndicator) && <div className="song-album-line">
         {showAlbumTrackPosition && Number(r.trackNumber)>0 && Number(r.albumTrackCount)>0 && <span className="song-album-track-position num" aria-description="Vị trí bài trong album">{r.trackNumber}/{r.albumTrackCount}</span>}
         {inlineArtist && <MetadataHelp item={{title:'Màu nghệ sĩ',text:r.artist}}><div className={`song-album song-inline-artist ell tone-${r.artistTone || 'gray'}`} aria-description={r.artist}>{showListRank && Number.isInteger(r.rank) && r.rank > 0 && <span className="song-list-number num">{r.rank}. </span>}{r.artist}</div></MetadataHelp>}
@@ -662,7 +666,7 @@ export const ArtistStatsLine = ({ r }: { r: Any }) => {
   return (counts || inlineAdded || r.lastPlayed) ? <div className="artist-sub artist-stats-line num">
       {counts && <span aria-description={`${r.listenedTracks} bài đã nghe trong kỳ / ${r.libraryTracks} bài trong thư viện`} aria-label={`${r.listenedTracks} bài đã nghe trong kỳ / ${r.libraryTracks} bài trong thư viện`}>{r.listenedTracks}/{r.libraryTracks}<span className="track-note" aria-hidden="true">♪</span></span>}
       {inlineAdded && <div className="artist-added-inline"><MusicMetadata items={added} /></div>}
-      {r.lastPlayed && <span className="last-played" style={r.lastPlayedAt?{color:lastPlayedColor(r.lastPlayedAt)}:undefined} aria-description={`Nghe lần cuối: ${lastPlayedLabel}`} aria-label={`Nghe lần cuối: ${lastPlayedLabel}`}><svg width="7.2" height="8" viewBox="0 0 9 10" aria-hidden="true"><path d="M1.5 1.5 7.5 5 1.5 8.5Z" fill="none" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" /></svg>{lastPlayedLabel}</span>}
+      {r.lastPlayed && <span className="last-played" style={r.lastPlayedAt?{color:lastPlayedColor(r.lastPlayedAt)}:undefined} aria-description={`Nghe lần cuối: ${lastPlayedLabel}`} aria-label={`Nghe lần cuối: ${lastPlayedLabel}`}><svg width="6.1" height="6.8" viewBox="0 0 9 10" aria-hidden="true"><path d="M1.5 1.5 7.5 5 1.5 8.5Z" fill="none" stroke="currentColor" strokeWidth="1.05" strokeLinejoin="round" /></svg>{lastPlayedLabel}</span>}
     </div> : null;
 };
 
@@ -676,7 +680,7 @@ export const ArtistListRow = ({ r, timeFirst = false, showListRank = true }: { r
   const counts = r.libraryTracks != null && r.listenedTracks != null;
   return <ShortcutTarget entity={artistShortcut(r)}><button type="button" className="artist-tile list-display-artist" style={listDisplayStyle(preference)} onClick={r.onTap}>
     <div className="artist-avatar-wrap"><Thumb ini={r.ini || r.name?.slice(0,2) || '♫'} img={r.img} round size={136} /><ArtworkRank rank={r.allTimeRank} change={r.allTimeChange} comparison={r.allTimeComparison} onClick={openRankAttribution && r.allTimeRank && r.name ? () => openRankAttribution({ entityType: 'artist', entityId: r.name, title: r.name, currentRank: r.allTimeRank, metric: 'hours' }) : undefined}/></div>
-    <div className="artist-title-line"><MetadataHelp item={{title:'Màu nghệ sĩ',text:r.name}}><div className={`artist-name tone-${r.titleTone || 'gray'}`}>{showListRank && <><span className="tile-rank">{r.rank}.</span> </>}{r.name} <Flags hot={r.hot} cold={r.cold} /> <CurrentStreakBadge days={r.currentStreakDays} min={3}/></div></MetadataHelp>
+    <div className="artist-title-line"><MetadataHelp item={{title:'Màu nghệ sĩ',text:r.name}}><div className={`artist-name tone-${r.titleTone || 'gray'}`}>{showListRank && <><span className="tile-rank">{r.rank}.</span> </>}{r.name} <Flags hot={r.hot} cold={r.cold} /> <CurrentStreakBadge days={r.currentStreakDays} min={3} kind="artist"/></div></MetadataHelp>
     </div>
     {!counts && <MusicMetadata items={metadata} hideAdded />}
     <ArtistStatsLine r={r} />
@@ -947,11 +951,11 @@ export function RankAnalyticsPanel({vm,c}:{vm:VM;c:Ctx}) {
     </div>
     {showClimbs && rankClimbs.length>0 && <div className="rank-drop-list rank-rise-list">
       <div className="rank-drop-list-head"><strong>Bài tăng hạng nhiều nhất</strong><span>{vn(rankClimbs.length)} bài · nhiều đến ít</span></div>
-      <div className="card song-list">{climbRows.map(row=><SongListRow key={row.tid} r={row} twoLine forceTwoLineArtist showPlayNext right={<div className="song-metrics num rank-rise-metric"><strong>▲{vn(row.allTimeChange!)}</strong><span style={row.lastPlayed!=null ? {color:lastPlayedColor(row.lastPlayed)} : undefined}>{row.lastPlayed!=null ? `▷${elapsedAgeLabel(row.lastPlayed)}` : '—'}</span></div>}/>)}</div>
+      <div className="card song-list">{climbRows.map(row=><SongListRow key={row.tid} r={row} twoLine forceTwoLineArtist showPlayNext right={<div className="song-metrics num rank-rise-metric"><strong>▲{vn(row.allTimeChange!)}</strong><span style={row.lastPlayed!=null ? {color:lastPlayedColor(row.lastPlayed)} : undefined}>{row.lastPlayed!=null ? <LastPlayedText text={`▷${elapsedAgeLabel(row.lastPlayed)}`}/> : '—'}</span></div>}/>)}</div>
     </div>}
     {showDrops && rankDrops.length>0 && <div className="rank-drop-list">
       <div className="rank-drop-list-head"><strong>Bài bị giảm hạng</strong><span>{vn(rankDrops.length)} bài · nhiều đến ít</span></div>
-      <div className="card song-list">{dropRows.map(row=><SongListRow key={row.tid} r={row} twoLine forceTwoLineArtist showPlayNext right={<div className="song-metrics num rank-drop-metric"><strong>▼{vn(-row.allTimeChange!)}</strong><span style={row.lastPlayed!=null ? {color:lastPlayedColor(row.lastPlayed)} : undefined}>{row.lastPlayed!=null ? `▷${elapsedAgeLabel(row.lastPlayed)}` : '—'}</span></div>}/>)}</div>
+      <div className="card song-list">{dropRows.map(row=><SongListRow key={row.tid} r={row} twoLine forceTwoLineArtist showPlayNext right={<div className="song-metrics num rank-drop-metric"><strong>▼{vn(-row.allTimeChange!)}</strong><span style={row.lastPlayed!=null ? {color:lastPlayedColor(row.lastPlayed)} : undefined}>{row.lastPlayed!=null ? <LastPlayedText text={`▷${elapsedAgeLabel(row.lastPlayed)}`}/> : '—'}</span></div>}/>)}</div>
     </div>}
     <ThroneAndRacesPanel vm={vm} c={c}/>
     <div className="rank-lookup">

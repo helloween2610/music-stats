@@ -57,6 +57,7 @@ const INVARIANT_META: Array<{ key: keyof IntegrityInvariants; label: string }> =
 ];
 
 export function DataIntegrityPanel() {
+  const [open, setOpen] = useState(false);
   const [windowMode, setWindowMode] = useState<IntegrityWindow>('30');
   const [report, setReport] = useState<IntegrityReport | null>(null);
   const [invariants, setInvariants] = useState<IntegrityInvariants | null>(null);
@@ -154,7 +155,12 @@ export function DataIntegrityPanel() {
   };
 
   useEffect(() => {
-    void runScan('30');
+    if (open && !report && !busy) {
+      void runScan(windowMode);
+    }
+  }, [open]);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
     };
@@ -169,9 +175,17 @@ export function DataIntegrityPanel() {
   const visibleItems = activeGroupItems.slice(0, page * PAGE_SIZE);
 
   return (
-    <div className="data-integrity-panel">
-      <div className="cap">Độ tin cậy dữ liệu (chỉ đọc)</div>
-      <div className="card pad di-card">
+    <div className="data-integrity-panel data-sub-section">
+      <button
+        type="button"
+        className="data-sub-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>Độ tin cậy dữ liệu (chỉ đọc)</span>
+        <i aria-hidden="true">{open ? '⌃' : '⌄'}</i>
+      </button>
+      {open && <div className="card pad di-card">
         <div className="di-controls">
           <div className="di-window-tabs" role="tablist" aria-label="Phạm vi kiểm tra">
             {([['30', '30 ngày'], ['90', '90 ngày'], ['all', 'Toàn bộ']] as const).map(([id, label]) => (
@@ -338,7 +352,7 @@ export function DataIntegrityPanel() {
             )}
           </>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

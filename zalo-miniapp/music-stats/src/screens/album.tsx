@@ -18,7 +18,7 @@ import { durationLabel, durationTone, releaseTone, trackMetadata } from '@/lib/m
 import { ini } from '@/lib/fmt';
 import { Ctx, VM } from '@/vm';
 import { AppleMusicArtwork } from '@/components/apple-music-artwork';
-import { compactPlays, MusicMetadata } from '@/components/music-metadata';
+import { compactPlays, LastPlayedText, MusicMetadata } from '@/components/music-metadata';
 import { EmptyState, SampleChip, Thumb } from '@/components/ui';
 import { SongListRow } from './main';
 import { ArtworkRank } from '@/components/artwork-rank';
@@ -68,7 +68,7 @@ function EnabledSimilarAlbumsSection({ album, c }: { album: any; c: Ctx }) {
 
 function AlbumTrackLastPlayed({ items }: { items?: any[] }) {
   const lastPlayed=items?.find(item=>item.title==='Lần nghe cuối');
-  return <div className="song-metrics num artist-last-played"><span style={lastPlayed?.color?{color:lastPlayed.color}:undefined}>{lastPlayed?.text || '—'}</span></div>;
+  return <div className="song-metrics num artist-last-played"><span style={lastPlayed?.color?{color:lastPlayed.color}:undefined}>{lastPlayed?.text ? <LastPlayedText text={lastPlayed.text}/> : '—'}</span></div>;
 }
 
 export function albumHeroMetadata(items:any[]=[]):any[] {
@@ -267,7 +267,7 @@ export function AlbumScreen({vm,c}:{vm:VM;c:Ctx}) {
       </AppleMusicArtwork>
       <div className="album-detail-copy">
         {album.artist && <ShortcutTarget entity={artistShortcut({name:album.artist,titleTone:album.artistTone,onTap:album.goArtist})}><button type="button" className={`album-artist-link tone-${album.artistTone || 'gray'}`} onClick={album.goArtist}>{album.artist}</button></ShortcutTarget>}
-        <ShortcutTarget entity={albumShortcut(album)}><h1 className={`tone-${album.albumTone || 'gray'}`}>{album.title} <CurrentStreakBadge days={album.currentStreakDays} min={3}/></h1></ShortcutTarget>
+        <ShortcutTarget entity={albumShortcut(album)}><h1 className={`tone-${album.albumTone || 'gray'}`}>{album.title} <CurrentStreakBadge days={album.currentStreakDays} min={3} kind="album"/></h1></ShortcutTarget>
         <MusicMetadata items={headerDisplayMetadata}/>
       </div>
       <div className="album-header-actions">{albumActions}</div>

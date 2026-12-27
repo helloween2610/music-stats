@@ -40,7 +40,7 @@ import type { Ctx, VM } from '@/vm';
 import { EmptyState, Thumb } from '@/components/ui';
 import { AppleMusicArtwork } from '@/components/apple-music-artwork';
 import { LastfmScrobbleRefreshButton, LastfmTrackMetrics } from '@/components/lastfm-track-metrics';
-import { MusicMetadata, SongRankingBadges, SongTitle } from '@/components/music-metadata';
+import { LastPlayedText, MusicMetadata, SongRankingBadges, SongTitle } from '@/components/music-metadata';
 import { searchAppleMusic, type AppleSearchResult } from '@/lib/discovery';
 import { SongListRow, PlaylistRankGrid } from './main';
 import { collectionDurationTone, durationLabel, elapsedAgeLabel, lastPlayedColor, releaseTone, type Tone } from '@/lib/metadata';
@@ -1398,7 +1398,7 @@ function PlaylistSong({streamMetric,playlistId,playlistName,playlistSize,track,f
       listIndex:index+1,
       onTap:()=>c.go('song',owned.id),
     };
-    return <SongListRow r={row} twoLine forceTwoLineArtist showPlayNext softFocusArtwork overrideRight={!!streamMetric} right={streamMetric || (trackSort==='topSong'?undefined:<div className="song-metrics num playlist-last-played"><span style={lastPlayed?.color?{color:lastPlayed.color}:undefined} aria-description={lastPlayed?`Lần nghe cuối: ${lastPlayed.detail || lastPlayed.text}`:'Chưa có lần nghe'}>{lastPlayed?.text || '—'}</span></div>)}/>;
+    return <SongListRow r={row} twoLine forceTwoLineArtist showPlayNext softFocusArtwork overrideRight={!!streamMetric} right={streamMetric || (trackSort==='topSong'?undefined:<div className="song-metrics num playlist-last-played"><span style={lastPlayed?.color?{color:lastPlayed.color}:undefined} aria-description={lastPlayed?`Lần nghe cuối: ${lastPlayed.detail || lastPlayed.text}`:'Chưa có lần nghe'}>{lastPlayed?.text ? <LastPlayedText text={lastPlayed.text}/> : '—'}</span></div>)}/>;
   }
   const externalArtwork=track.persistentId
     ? artwork[track.persistentId] || nativePlayerArtworkUrl(track.persistentId)

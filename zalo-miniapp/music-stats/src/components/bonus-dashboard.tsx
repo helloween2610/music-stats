@@ -179,6 +179,17 @@ function toSettingRuleId(ruleId: string): BonusRule | null {
   return match ? match.id : null;
 }
 
+const BONUS_RADAR_ORDER: readonly string[] = [
+  'daily_replay',
+  'daily_loyalty',
+  'sustained_loyalty',
+  'track_rediscovery',
+  'era_journey',
+  'discovery_streak',
+  'intentional_start',
+  'consecutive_replay',
+];
+
 function BonusRulesRadar({
   rows,
   metric,
@@ -193,8 +204,8 @@ function BonusRulesRadar({
   const bonusRows = [...(rows || [])]
     .filter((r: any) => r.kind === 'bonus')
     .sort((a: any, b: any) => {
-      const ia = RULE_ORDER.indexOf(a.id);
-      const ib = RULE_ORDER.indexOf(b.id);
+      const ia = BONUS_RADAR_ORDER.indexOf(a.id);
+      const ib = BONUS_RADAR_ORDER.indexOf(b.id);
       return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
     });
 
@@ -958,7 +969,25 @@ export function BonusDashboardView({
                 </button>
               </div>
               <div className="lifecycle-legend-list">
-                {BONUS_RULES.map(rule => {
+                {[...BONUS_RULES].sort((a, b) => {
+                  const order = [
+                    'discovery_streak',
+                    'intentional_start',
+                    'consecutive_replay',
+                    'daily_replay',
+                    'daily_loyalty',
+                    'sustained_loyalty',
+                    'track_rediscovery',
+                    'era_journey',
+                    'sleep',
+                    'read',
+                    'work',
+                    'inactivity',
+                  ];
+                  const ia = order.indexOf(a.id);
+                  const ib = order.indexOf(b.id);
+                  return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+                }).map(rule => {
                   const color = BONUS_RULE_COLOR[rule.id] || '#cbd5e1';
                   const rowMatch = (data?.byRule || []).find((r: any) => r.id === rule.id);
                   const isOn = rowMatch ? !!rowMatch.enabled : undefined;

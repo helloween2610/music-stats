@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+COMMIT_MSG_FILE="$1"
+COMMIT_SOURCE="${2:-}"
+
+# Skip merge/squash commits
+case "$COMMIT_SOURCE" in
+  merge|squash) exit 0 ;;
+esac
+
+# Read first non-comment line
+FIRST_LINE="$(grep -v '^#' "$COMMIT_MSG_FILE" | head -n 1 || true)"
+
+# Skip empty message (editor will handle) or already-prefixed message (e.g. amend)
+case "$FIRST_LINE" in
+  ""|\[20[0-9][0-9]-[0-1][0-9]-[0-3][0-9]*) exit 0 ;;
+esac
+
+# Resolve device name: env -> git config -> macOS ComputerName -> hostname
+DEVICE="${GIT_DEVICE_NAME:-$(git config --get local.deviceName 2>/dev/null || true)}"
+if [ -z "$DEVICE" ]; then
+  if command -v scutil >/dev/null 2>&1; then
+    DEVICE="$(scutil --get ComputerName 2>/dev/null || true)"
+  fi
+fi
+if [ -z "$DEVICE" ]; then
+  DEVICE="$(hostname -s 2>/dev/null || hostname)"
+fi
+
+TIMESTAMP="$(date '+%Y-%m-%d %H:%M')"
+PREFIX="[$TIMESTAMP · $DEVICE]"
+
+TMP_FILE="${COMMIT_MSG_FILE}.tmp.$$"
+awk -v prefix="$PREFIX" '
+  !done && $0 !~ /^#/ && NF > 0 {
+    print prefix " " $0
+    done = 1
+    next
+  }
+  { print }
+' "$COMMIT_MSG_FILE" > "$TMP_FILE"
+mv "$TMP_FILE" "$COMMIT_MSG_FILE"

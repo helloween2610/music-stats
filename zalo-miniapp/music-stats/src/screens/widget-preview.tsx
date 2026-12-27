@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { controlNativePlayer, nativePlayerArtworkUrl, playNativeQueueItem, playPlaylistInNativeApp } from "@/lib/ios-bridge";
 import { nativePlayerSnapshot, subscribeNativePlayer } from "@/lib/native-player";
+import { LastPlayedText } from "@/components/music-metadata";
 import { elapsedAgeLabel, lastPlayedColor } from "@/lib/metadata";
 import { fmtPlays, fmtWhen } from "@/lib/fmt";
 import { PLAYLIST_SNAPSHOT_EVENT, buildPlaylistRankRows, loadPlaylistSnapshot, playlistTileToneStyle, readPlaylistRankExcludes, type Playlist, type PlaylistSnapshot } from "@/lib/playlists";
@@ -127,7 +128,7 @@ function LargeWidget({ state }: { state: NonNullable<ReturnType<typeof nativePla
         <span>{state.currentIndex + steps + 1}</span>
         <div className="widget-preview-large-row-copy"><div><strong>{item.title}</strong><small>{trackDuration(item.duration || 0)}</small></div><small>{[item.artist, item.year].filter(Boolean).join(" ")}</small></div>
         <small className="widget-preview-large-row-last-played" style={lastPlayed ? { color: lastPlayedColor(lastPlayed) } : undefined}
-          aria-description={lastPlayed ? `Lần nghe cuối: ${fmtWhen(lastPlayed)}` : "Chưa có lần nghe"}>{lastPlayed ? `▷${elapsedAgeLabel(lastPlayed)}` : "—"}</small>
+          aria-description={lastPlayed ? `Lần nghe cuối: ${fmtWhen(lastPlayed)}` : "Chưa có lần nghe"}>{lastPlayed ? <LastPlayedText text={`▷${elapsedAgeLabel(lastPlayed)}`}/> : "—"}</small>
       </button>})}
       {!upcoming.length && <div className="widget-preview-large-empty">Đã hết queue</div>}
     </div>

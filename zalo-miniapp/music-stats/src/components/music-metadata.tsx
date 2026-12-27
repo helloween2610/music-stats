@@ -1,4 +1,5 @@
 import {CurrentStreakBadge} from './current-streak-badge';
+import {currentSongStreakDays} from '@/lib/song-streak';
 import {useTrackLongevityIcons} from '@/lib/longevity-index-store';
 import {useTrackLifecycleBadge} from '@/lib/lifecycle-index-store';
 import {LifecycleStateIcon} from '@/components/song-lifecycle-panel';
@@ -46,26 +47,24 @@ export function SongDownloadAvailability({isCloudItem,online}:{isCloudItem?:bool
   return <span className="song-download-availability" aria-label="Chưa tải về thiết bị">Chưa tải về thiết bị</span>;
 }
 
-const VISIBLE_TITLE_LONGEVITY_IDS = new Set(['Obsession', 'Seasonal']);
-const VISIBLE_TITLE_LIFECYCLE_STATES = new Set<SongLifecycleState>(['peak', 'growing', 'revival', 'discovery', 'evergreen']);
+const VISIBLE_TITLE_LONGEVITY_IDS = new Set(['Seasonal']);
+const VISIBLE_TITLE_LIFECYCLE_STATES = new Set<SongLifecycleState>(['obsession', 'peak', 'growing', 'revival', 'discovery', 'evergreen']);
 
 export function SongLongevityIcons({ trackId, rankWeight }: { trackId?: string; rankWeight?: number }) {
   const lifecycleBadge = useTrackLifecycleBadge(trackId);
-  const isAccompanied = Boolean(rankingFraction(rankWeight));
   const longevityIcons = useTrackLongevityIcons(trackId).filter(
-    l => VISIBLE_TITLE_LONGEVITY_IDS.has(l.id) && !(isAccompanied && l.id === 'Obsession'),
+    l => VISIBLE_TITLE_LONGEVITY_IDS.has(l.id),
   );
 
   const hasLifecycle = Boolean(lifecycleBadge && VISIBLE_TITLE_LIFECYCLE_STATES.has(lifecycleBadge.state));
-  const hideObsessionForEvergreen = hasLifecycle && lifecycleBadge?.state === 'evergreen';
-  const primaryTrait = longevityIcons.find(l => !(hideObsessionForEvergreen && l.id === 'Obsession'));
+  const primaryTrait = longevityIcons[0];
   if (!hasLifecycle && !primaryTrait) return null;
 
   const lcMeta = hasLifecycle && lifecycleBadge ? SONG_LIFECYCLE_META[lifecycleBadge.state] : null;
-  const traitColor = primaryTrait?.id === 'Obsession' ? '#c4b5fd' : primaryTrait?.id === 'Seasonal' ? '#7dd3fc' : undefined;
-  const traitGlyph = primaryTrait?.id === 'Obsession' ? '✦' : primaryTrait?.icon;
+  const traitColor = primaryTrait?.id === 'Seasonal' ? '#7dd3fc' : undefined;
+  const traitGlyph = primaryTrait?.icon;
   const ariaParts = [
-    primaryTrait ? (primaryTrait.id === 'Obsession' ? 'Mê mẩn' : primaryTrait.displayName) : undefined,
+    primaryTrait ? primaryTrait.displayName : undefined,
     lcMeta?.label,
   ].filter(Boolean);
 
@@ -99,19 +98,20 @@ export function SongLongevityIcons({ trackId, rankWeight }: { trackId?: string; 
 export function SongTitle({ title, tone = 'gray', items, large = false, trackNumber, availability, beforeIcons, after, currentStreakDays, trackId, rankWeight, hideLongevityIcons = false }: { title: string; tone?: string; items?: MetaItem[]; large?: boolean; trackNumber?: number; availability?:ReactNode; beforeIcons?:ReactNode; after?:ReactNode; currentStreakDays?:number; trackId?:string; rankWeight?:number; hideLongevityIcons?:boolean }) {
   const duration = items?.find(durationItem);
   const rating=items?.find(m=>m.title==='Sao tự tính');
+  const resolvedStreakDays = currentStreakDays ?? (trackId ? currentSongStreakDays(trackId) : 0);
   if (large) {
     const inlineName = <span className={`title15 song-title-inline-text tone-${tone}`} aria-description={title}>{title}</span>;
     return <div className="song-title-line large is-inline-flow">
       {Number.isInteger(trackNumber) && trackNumber! > 0 && <span className="song-track-number num" aria-label={`Track ${trackNumber}`}>{trackNumber}. </span>}
       {rating ? <MetadataHelp item={{...rating,detail:title}}>{inlineName}</MetadataHelp> : inlineName}
-      {(duration || currentStreakDays || beforeIcons || !hideLongevityIcons || availability || after) && (
+      {(duration || resolvedStreakDays || beforeIcons || !hideLongevityIcons || availability || after) && (
         <span className="song-title-tail">
           {duration && <MetadataHelp item={duration}><span className={`song-duration num tone-${duration.tone || 'gray'}`} aria-description={`Độ dài bài hát: ${duration.text}`} aria-label={`Độ dài bài hát: ${duration.text}`}>{duration.text}</span></MetadataHelp>}
           {beforeIcons}
           {!hideLongevityIcons && <SongLongevityIcons trackId={trackId} rankWeight={rankWeight}/>}
           {availability}
           {after}
-          <CurrentStreakBadge days={currentStreakDays}/>
+          <CurrentStreakBadge days={resolvedStreakDays}/>
         </span>
       )}
     </div>;
@@ -123,16 +123,22 @@ export function SongTitle({ title, tone = 'gray', items, large = false, trackNum
     {duration && <MetadataHelp item={duration}><span className={`song-duration num tone-${duration.tone || 'gray'}`} aria-description={`Độ dài bài hát: ${duration.text}`} aria-label={`Độ dài bài hát: ${duration.text}`}>{duration.text}</span></MetadataHelp>}
     {beforeIcons}
     {!hideLongevityIcons && <SongLongevityIcons trackId={trackId} rankWeight={rankWeight}/>}
-    <CurrentStreakBadge days={currentStreakDays}/>
+    {!hideLongevityIcons && <CurrentStreakBadge days={resolvedStreakDays}/>}
     {availability}
     {after}
   </div>;
 }
 
+export function LastPlayedText({ text }: { text: string }) {
+  if (!text.startsWith('▷')) return <>{text}</>;
+  return <span className="last-played"><svg className="last-played-play-icon" width="6.1" height="6.8" viewBox="0 0 9 10" aria-hidden="true"><path d="M1.5 1.5 7.5 5 1.5 8.5Z" fill="none" stroke="currentColor" strokeWidth="1.05" strokeLinejoin="round" /></svg>{text.slice(1)}</span>;
+}
+
 export function MetadataValue({item}:{item:MetaItem}) {
   const count=item.title==='Playlist chứa bài'?item.text.match(/^(\d+)pl$/)?.[1]:undefined;
-  if(!count)return <>{item.text}</>;
-  return <span className="metadata-playlist-count">{count}<ShortcutActionIcon kind="add"/></span>;
+  if(count)return <span className="metadata-playlist-count">{count}<svg viewBox="1.5 1.5 9 9" aria-hidden="true"><path d="M2 3h8M2 6h8M2 9h8"/></svg></span>;
+  if(item.text.startsWith('▷'))return <LastPlayedText text={item.text}/>;
+  return <>{item.text}</>;
 }
 
 const isTrackCountItem = (m: MetaItem) => m.title === 'Số bài' || m.title === 'Số bài trong playlist' || /^Số bài\b/.test(m.title || '') || /♪$/.test(m.text || '');

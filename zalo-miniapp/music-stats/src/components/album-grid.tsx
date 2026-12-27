@@ -26,9 +26,9 @@ export function AlbumGrid({albums,showRank=false,hideArtist=false,variant,metada
     const showIndex=row.includes('index'),showTitle=row.includes('title');
     const listening=row.includes('listening')?metricValue('listening'):undefined,plays=row.includes('plays')?metricValue('plays'):undefined;
     return <div className={`album-config-row album-config-row-${rowIndex+1}`} key={rowIndex}>
-      {(showIndex||showTitle)&&<div className={`${rowIndex>0&&!showTitle?'album-row-index':'album-title'} tone-${r.albumTone || 'gray'}`}>{showIndex&&<span className="t3">{showRank?(r.rank??k+1):k+1}. </span>}{showTitle&&r.title}</div>}{showTitle&&!configuredRows.some(keys=>keys.includes('duration'))&&<CurrentStreakBadge days={r.currentStreakDays} min={3}/>}
+      {(showIndex||showTitle)&&<div className={`${rowIndex>0&&!showTitle?'album-row-index':'album-title'} tone-${r.albumTone || 'gray'}`}>{showIndex&&<span className="t3">{showRank?(r.rank??k+1):k+1}. </span>}{showTitle&&r.title}</div>}{showTitle&&!configuredRows.some(keys=>keys.includes('duration'))&&<CurrentStreakBadge days={r.currentStreakDays} min={3} kind="album"/>}
       {showArtist&&<div className={`album-row-artist tone-${r.artistTone || 'gray'}`}>{r.artist}</div>}
-      {!r.releaseTypeInline&&<><MusicMetadata items={ordinary}/>{row.includes('duration')&&<CurrentStreakBadge days={r.currentStreakDays} min={3}/>}</>}
+      {!r.releaseTypeInline&&<><MusicMetadata items={ordinary}/>{row.includes('duration')&&<CurrentStreakBadge days={r.currentStreakDays} min={3} kind="album"/>}</>}
       {r.releaseTypeInline&&row.includes('year')&&<div className="release-badges album-catalog-badges num">
         {Number(r.trackCount)>0&&<span aria-label={`${r.trackCount} bài`}>{r.trackCount}</span>}
         {r.releaseDateLabel&&<time dateTime={r.releaseDate}>{r.releaseDateLabel}</time>}

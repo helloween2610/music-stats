@@ -1374,6 +1374,7 @@ private final class MusicController {
 
     private func persistNativeCompletion(_ completion: MacNativePlaybackCompletion) -> Bool {
         let checkpoint = completion.checkpoint
+        guard (try? library.item(id: checkpoint.persistentID)) != nil else { return false }
         let event = CloudPlayEvent(
             eventId: completion.eventID, persistentId: checkpoint.persistentID,
             trackId: checkpoint.intentTrackID, title: checkpoint.title, artist: checkpoint.artist,
@@ -1389,7 +1390,7 @@ private final class MusicController {
         queueCompletionHistory.append(eventID: event.eventId, row: [
             "id": checkpoint.persistentID, "title": checkpoint.title, "artist": checkpoint.artist,
             "album": checkpoint.album, "duration": checkpoint.duration, "current": false,
-            "inLibrary": (try? library.item(id: checkpoint.persistentID)) != nil,
+            "inLibrary": true,
             "lastPlayed": ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(completion.completedAt)))
         ])
         SleepListeningMode.completed(eventID: event.eventId, context: event.sleepContext)
@@ -3572,8 +3573,16 @@ final class MacMusicBridgeServer {
                 }
                 let events = CloudPlayStore.shared.pendingInferredNativeEvents()
                     + CloudPlayStore.shared.pendingBonusIntentEvents()
-                let encoded = (try? JSONEncoder().encode(events))
-                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+                let encoded = ((try? JSONEncoder().encode(events))
+                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? [])
+                    .map { row -> [String: Any] in
+                        var next = row
+                        if let pid = row["persistentId"] as? String, !pid.isEmpty,
+                           (try? self.library.item(id: pid)) != nil {
+                            next["inLibrary"] = true
+                        }
+                        return next
+                    }
                 return .json(["events":encoded,"pending":encoded.count,"dropped":0])
             case "/waveform-reindex": return .json(try NASWaveformStore.shared.reindexFolder())
             case "/waveform-folder": return .json(try NASWaveformStore.shared.selectFolder())

@@ -170,8 +170,16 @@ final class LocalMusicServer {
             return .json(["ok": true])
         }
 
-        if model.hasHeldQueue && ["/play", "/album-action", "/queue-action", "/track-action", "/queue-play", "/queue-move", "/queue-remove", "/queue-clear-upcoming"].contains(parsed.path) {
-            return .json(["error": "Queue đang được giữ trong Stats. Tắt Hết bài thì dừng hoặc bấm Phát để khôi phục trước."], status: 409)
+        if model.hasHeldQueue {
+            let isReplacingPlayback =
+                parsed.path == "/play" ||
+                (["/album-action", "/queue-action", "/track-action"].contains(parsed.path) &&
+                 !["next", "after"].contains(parsed.query["action"] ?? ""))
+            if isReplacingPlayback {
+                model.discardStopAfterQueue()
+            } else if ["/album-action", "/queue-action", "/track-action", "/queue-play", "/queue-move", "/queue-remove", "/queue-clear-upcoming"].contains(parsed.path) {
+                return .json(["error": "Queue đang được giữ trong Stats. Tắt Hết bài thì dừng hoặc bấm Phát để khôi phục trước."], status: 409)
+            }
         }
         switch parsed.path {
         case "/status":

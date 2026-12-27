@@ -1,10 +1,10 @@
-import {maxCurrentStreakDays} from '@/lib/song-streak';
+import {maxCurrentStreakDays, type StreakEntityKind} from '@/lib/song-streak';
 
-export function CurrentStreakBadge({days,min=3}:{days?:number;min?:number}) {
+export function CurrentStreakBadge({days,min=3,kind='song'}:{days?:number;min?:number;kind?:StreakEntityKind}) {
   const n = Number(days) || 0;
   const threshold = Math.max(3, min);
   if (n < threshold) return null;
-  const maxRef = Math.max(n, maxCurrentStreakDays(), threshold);
+  const maxRef = Math.max(n, maxCurrentStreakDays(kind), threshold);
   const ratio = n / maxRef;
   const count: 1 | 2 | 3 = ratio >= 0.85 ? 3 : ratio >= 0.4 ? 2 : 1;
   const color = count === 3 ? 'var(--accent, #ffbe00)' : '#f2d88f';
@@ -16,7 +16,7 @@ export function CurrentStreakBadge({days,min=3}:{days?:number;min?:number}) {
       className={`current-streak-badge is-streak-tier-${count}`}
       style={{ color, opacity }}
       aria-label={`Đang nghe liên tiếp ${n} ngày`}
-      title={`Chuỗi hiện tại: ${n} ngày${maxRef > threshold ? ` (cao nhất ${maxRef} ngày)` : ''}`}
+      title={`Chuỗi hiện tại: ${n} ngày${maxRef > threshold ? ` (kỷ lục ${maxRef} ngày)` : ''}`}
     >
       <svg
         viewBox={viewBox}

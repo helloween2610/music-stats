@@ -320,7 +320,19 @@ export function getPlaylistVersions(playlistKey: string): PlaylistVersion[] {
   if (!compact || compact.length === 0) return EMPTY_VERSIONS;
   let expanded = expandedCache.get(playlistKey);
   if (!expanded) {
-    expanded = compact.map(expandVersion);
+    const raw = compact.map(expandVersion);
+    const deduped: PlaylistVersion[] = [];
+    for (const v of raw) {
+      const prev = deduped[deduped.length - 1];
+      if (prev) {
+        const d = diffPlaylistVersions(prev, v);
+        if (d.added.length === 0 && d.removed.length === 0 && !d.reordered && !d.renamed) {
+          continue;
+        }
+      }
+      deduped.push(v);
+    }
+    expanded = deduped;
     expandedCache.set(playlistKey, expanded);
   }
   return expanded;
@@ -642,6 +654,16 @@ function lisLength(seq: number[]): number {
  * - [A,B,A,C] -> [A,C,B,D]: +D, -1 A, reordered=true (B/C swapped)
  * - [A,B,C] -> [X,A,B,C]: +X, reordered=false
  */
+function itemIdentityKey(item: PlaylistVersionItem): string {
+  const title = String(item.titleAtCapture || '').trim();
+  const artist = String(item.artistAtCapture || '').trim();
+  if (title && title !== item.sourceTrackId) {
+    const norm = (s: string) => s.normalize('NFC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+    return `ta:${norm(title)}\u001f${norm(artist)}`;
+  }
+  return item.sourceTrackId;
+}
+
 export function diffPlaylistVersions(
   older: PlaylistVersion,
   newer: PlaylistVersion,
@@ -649,18 +671,21 @@ export function diffPlaylistVersions(
   const oldCounts = new Map<string, number>();
   const newCounts = new Map<string, number>();
   for (const item of older.items) {
-    oldCounts.set(item.sourceTrackId, (oldCounts.get(item.sourceTrackId) || 0) + 1);
+    const key = itemIdentityKey(item);
+    oldCounts.set(key, (oldCounts.get(key) || 0) + 1);
   }
   for (const item of newer.items) {
-    newCounts.set(item.sourceTrackId, (newCounts.get(item.sourceTrackId) || 0) + 1);
+    const key = itemIdentityKey(item);
+    newCounts.set(key, (newCounts.get(key) || 0) + 1);
   }
 
   const added: PlaylistVersionItem[] = [];
   const seenNew = new Map<string, number>();
   for (const item of newer.items) {
-    const count = (seenNew.get(item.sourceTrackId) || 0) + 1;
-    seenNew.set(item.sourceTrackId, count);
-    if (count > (oldCounts.get(item.sourceTrackId) || 0)) {
+    const key = itemIdentityKey(item);
+    const count = (seenNew.get(key) || 0) + 1;
+    seenNew.set(key, count);
+    if (count > (oldCounts.get(key) || 0)) {
       added.push(item);
     }
   }
@@ -668,9 +693,10 @@ export function diffPlaylistVersions(
   const removed: PlaylistVersionItem[] = [];
   const seenOld = new Map<string, number>();
   for (const item of older.items) {
-    const count = (seenOld.get(item.sourceTrackId) || 0) + 1;
-    seenOld.set(item.sourceTrackId, count);
-    if (count > (newCounts.get(item.sourceTrackId) || 0)) {
+    const key = itemIdentityKey(item);
+    const count = (seenOld.get(key) || 0) + 1;
+    seenOld.set(key, count);
+    if (count > (newCounts.get(key) || 0)) {
       removed.push(item);
     }
   }
@@ -684,7 +710,7 @@ export function diffPlaylistVersions(
 
   const usedOld = new Map<string, number>();
   for (let i = 0; i < older.items.length; i++) {
-    const id = older.items[i].sourceTrackId;
+    const id = itemIdentityKey(older.items[i]);
     const q = commonQuota.get(id) || 0;
     const u = usedOld.get(id) || 0;
     if (u < q) {
@@ -698,7 +724,7 @@ export function diffPlaylistVersions(
   const mappedPositions: number[] = [];
   const consumed = new Map<string, number>();
   for (const item of newer.items) {
-    const id = item.sourceTrackId;
+    const id = itemIdentityKey(item);
     const arr = commonOldQueues.get(id);
     if (!arr) continue;
     const idx = consumed.get(id) || 0;

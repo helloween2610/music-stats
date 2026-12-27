@@ -46,13 +46,13 @@ interface LifecycleSongRow {
 
 const UNIFIED_CHIP_ORDER: Array<
   | { kind: 'state'; id: SongLifecycleState }
-  | { kind: 'special'; id: 'Obsession' | 'Seasonal'; color: string }
+  | { kind: 'special'; id: 'Seasonal'; color: string }
 > = [
+  { kind: 'state', id: 'obsession' },
   { kind: 'state', id: 'peak' },
   { kind: 'state', id: 'growing' },
   { kind: 'state', id: 'revival' },
   { kind: 'state', id: 'discovery' },
-  { kind: 'special', id: 'Obsession', color: '#c4b5fd' },
   { kind: 'state', id: 'evergreen' },
   { kind: 'state', id: 'stable' },
   { kind: 'state', id: 'cooling' },
@@ -60,7 +60,7 @@ const UNIFIED_CHIP_ORDER: Array<
   { kind: 'special', id: 'Seasonal', color: '#7dd3fc' },
 ];
 
-type UnifiedFilter = 'all' | SongLifecycleState | 'Obsession' | 'Seasonal';
+type UnifiedFilter = 'all' | SongLifecycleState | 'Seasonal';
 type LifecycleDatePreset = 'all' | '7d' | '15d' | '30d' | 'month';
 
 function shiftYmdLocal(ymd: string, deltaDays: number): string {
@@ -84,6 +84,7 @@ export function LifecycleStateIcon({ state, size = 13 }: { state: string; size?:
     'aria-hidden': true as const,
   };
   switch (state) {
+    case 'obsession':
     case 'peak':
     case 'dominance':
       return <svg {...common}><path d="m3 18 2-10 4.5 4L12 5l2.5 7L19 8l2 10H3Z" /></svg>;
@@ -120,15 +121,15 @@ const LIFECYCLE_LEGEND_ITEMS: Array<{
   state?: SongLifecycleState;
   glyph?: string;
 }> = [
-  { key: 'peak', state: 'peak', label: 'Đỉnh cao', color: SONG_LIFECYCLE_META.peak.color, desc: 'Tần suất nghe 30 ngày gần nhất đang ở mức cao nhất (hoặc ≥85% đỉnh lịch sử).' },
+  { key: 'discovery', state: 'discovery', label: 'Khám phá', color: SONG_LIFECYCLE_META.discovery.color, desc: 'Bài mới hoàn toàn (chưa có nền cũ), nghe lần đầu trong 14 ngày gần đây với tối thiểu 3 lượt trên 2 ngày khác nhau (từ ngày thứ 11 nếu đạt mức Mê mẩn sẽ chuyển sớm).' },
   { key: 'growing', state: 'growing', label: 'Tăng trưởng', color: SONG_LIFECYCLE_META.growing.color, desc: 'Lượt nghe 30 ngày tăng mạnh so với 30 ngày liền trước (≥1.5×).' },
-  { key: 'revival', state: 'revival', label: 'Hồi sinh', color: SONG_LIFECYCLE_META.revival.color, desc: 'Được nghe lại sau khoảng ngủ đông dài (≥90 ngày không phát).' },
-  { key: 'discovery', state: 'discovery', label: 'Khám phá', color: SONG_LIFECYCLE_META.discovery.color, desc: 'Bài mới ghi nhận trong 30 ngày gần đây, chưa có lịch sử trước đó.' },
-  { key: 'Obsession', glyph: '✦', label: 'Mê mẩn', color: '#c4b5fd', desc: 'Từng có giai đoạn nghe dồn cường độ rất cao trong thời gian ngắn.' },
-  { key: 'evergreen', state: 'evergreen', label: 'Bền vững', color: SONG_LIFECYCLE_META.evergreen.color, desc: 'Sống bền qua nhiều giai đoạn dài hạn, vẫn duy trì nghe đều không bị ngủ đông.' },
-  { key: 'stable', state: 'stable', label: 'Ổn định', color: SONG_LIFECYCLE_META.stable.color, desc: 'Nhịp nghe duy trì đều đặn quanh mức trung bình.' },
+  { key: 'peak', state: 'peak', label: 'Đỉnh cao', color: SONG_LIFECYCLE_META.peak.color, desc: 'Lượt nghe 30 ngày đạt cực đại lịch sử của bài (≥15 lượt trên ≥7 ngày khác nhau và cao hơn 30 ngày liền trước).' },
+  { key: 'obsession', state: 'obsession', label: 'Mê mẩn', color: SONG_LIFECYCLE_META.obsession.color, desc: 'Nghe dồn cực mạnh trong 15 ngày gần nhất (≥15 lượt trên ≥7 ngày khác nhau).' },
   { key: 'cooling', state: 'cooling', label: 'Hạ nhiệt', color: SONG_LIFECYCLE_META.cooling.color, desc: 'Lượt nghe giảm dần hoặc tạm lắng dưới 90 ngày.' },
+  { key: 'stable', state: 'stable', label: 'Ổn định', color: SONG_LIFECYCLE_META.stable.color, desc: 'Nhịp nghe duy trì đều đặn quanh mức trung bình.' },
+  { key: 'evergreen', state: 'evergreen', label: 'Bền vững', color: SONG_LIFECYCLE_META.evergreen.color, desc: 'Sống bền qua nhiều giai đoạn dài hạn, vẫn duy trì nghe đều không bị ngủ đông.' },
   { key: 'dormant', state: 'dormant', label: 'Ngủ đông', color: SONG_LIFECYCLE_META.dormant.color, desc: 'Không có lượt phát nào từ 90 ngày trở lên.' },
+  { key: 'revival', state: 'revival', label: 'Hồi sinh', color: SONG_LIFECYCLE_META.revival.color, desc: 'Được nghe lại sau khoảng ngủ đông dài (≥90 ngày không phát).' },
   { key: 'Seasonal', glyph: '❖', label: 'Theo mùa', color: '#86cfe0', desc: 'Có xu hướng lặp lại vào cùng một mùa / tháng qua nhiều năm.' },
 ];
 
@@ -188,24 +189,22 @@ const RADAR_GLYPH_BY_KEY: Record<string, string> = {
 
 function ActiveLifecycleRadar({
   countsByState,
-  obsessionCount,
   activeFilters,
   onToggle,
 }: {
   countsByState: Record<SongLifecycleState, number>;
-  obsessionCount: number;
   activeFilters: Array<Exclude<UnifiedFilter, 'all'>>;
   onToggle: (filter: Exclude<UnifiedFilter, 'all'>) => void;
 }) {
   const axes: Array<{ key: Exclude<UnifiedFilter, 'all'>; label: string; count: number; color: string }> = [
-    { key: 'peak', label: SONG_LIFECYCLE_META.peak.shortLabel, count: countsByState.peak || 0, color: SONG_LIFECYCLE_META.peak.color },
-    { key: 'Obsession', label: 'Mê mẩn', count: obsessionCount, color: '#c4b5fd' },
-    { key: 'growing', label: SONG_LIFECYCLE_META.growing.shortLabel, count: countsByState.growing || 0, color: SONG_LIFECYCLE_META.growing.color },
-    { key: 'discovery', label: SONG_LIFECYCLE_META.discovery.shortLabel, count: countsByState.discovery || 0, color: SONG_LIFECYCLE_META.discovery.color },
-    { key: 'evergreen', label: SONG_LIFECYCLE_META.evergreen.shortLabel, count: countsByState.evergreen || 0, color: SONG_LIFECYCLE_META.evergreen.color },
-    { key: 'stable', label: SONG_LIFECYCLE_META.stable.shortLabel, count: countsByState.stable || 0, color: SONG_LIFECYCLE_META.stable.color },
+    { key: 'obsession', label: SONG_LIFECYCLE_META.obsession.shortLabel, count: countsByState.obsession || 0, color: SONG_LIFECYCLE_META.obsession.color },
     { key: 'cooling', label: SONG_LIFECYCLE_META.cooling.shortLabel, count: countsByState.cooling || 0, color: SONG_LIFECYCLE_META.cooling.color },
+    { key: 'stable', label: SONG_LIFECYCLE_META.stable.shortLabel, count: countsByState.stable || 0, color: SONG_LIFECYCLE_META.stable.color },
+    { key: 'evergreen', label: SONG_LIFECYCLE_META.evergreen.shortLabel, count: countsByState.evergreen || 0, color: SONG_LIFECYCLE_META.evergreen.color },
     { key: 'revival', label: SONG_LIFECYCLE_META.revival.shortLabel, count: countsByState.revival || 0, color: SONG_LIFECYCLE_META.revival.color },
+    { key: 'discovery', label: SONG_LIFECYCLE_META.discovery.shortLabel, count: countsByState.discovery || 0, color: SONG_LIFECYCLE_META.discovery.color },
+    { key: 'growing', label: SONG_LIFECYCLE_META.growing.shortLabel, count: countsByState.growing || 0, color: SONG_LIFECYCLE_META.growing.color },
+    { key: 'peak', label: SONG_LIFECYCLE_META.peak.shortLabel, count: countsByState.peak || 0, color: SONG_LIFECYCLE_META.peak.color },
   ];
 
   const maxCount = axes.reduce((mx, a) => Math.max(mx, a.count), 0);
@@ -254,7 +253,7 @@ function ActiveLifecycleRadar({
     <div className="personality-radar-card lifecycle-radar-card">
       <svg
         className="personality-radar-svg"
-        viewBox="-42 0 458 276"
+        viewBox="-56 0 472 276"
         role="img"
         aria-label="Biểu đồ radar trạng thái vòng đời đang hoạt động (không gồm Ngủ đông)"
       >
@@ -336,13 +335,7 @@ function ActiveLifecycleRadar({
                   strokeWidth={isSelected ? '1.4' : '0.9'}
                 />
                 <g transform={`translate(${iconX.toFixed(1)}, ${(lbl.y - iconSize / 2).toFixed(1)})`}>
-                  {a.key === 'Obsession' ? (
-                    <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <path d="M12 2.5 14.3 9.7 21.5 12 14.3 14.3 12 21.5 9.7 14.3 2.5 12 9.7 9.7 12 2.5Z" />
-                    </svg>
-                  ) : (
-                    <LifecycleStateIcon state={a.key} size={iconSize} />
-                  )}
+                  <LifecycleStateIcon state={a.key} size={iconSize} />
                 </g>
                 <text
                   x={textX}
@@ -422,6 +415,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
   const [reloadTick, setReloadTick] = useState(0);
   const [items, setItems] = useState<LifecycleSongRow[]>([]);
   const [countsByState, setCountsByState] = useState<Record<SongLifecycleState, number>>({
+    obsession: 0,
     peak: 0,
     growing: 0,
     revival: 0,
@@ -455,7 +449,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
     setError(null);
     setUsedCache(false);
 
-    const apiPath = `/insights/lifecycle?kind=song&asOf=${encodeURIComponent(today)}&v=4`;
+    const apiPath = `/insights/lifecycle?kind=song&asOf=${encodeURIComponent(today)}&v=5`;
     const load = async () => {
       try {
         const res = await getFresh(apiPath);
@@ -504,6 +498,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
   const activeCountsByState = useMemo(() => {
     if (!dateCutoff) return countsByState;
     const next: Record<SongLifecycleState, number> = {
+      obsession: 0,
       peak: 0,
       growing: 0,
       revival: 0,
@@ -540,7 +535,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
 
   const specialRowsById = useMemo(() => {
     const out: Record<
-      'Obsession' | 'Seasonal',
+      'Seasonal',
       Array<{
         trackId: string;
         label: TrackLongevityIcon;
@@ -549,7 +544,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
         allPlays: number;
         displayPlays: number;
       }>
-    > = { Obsession: [], Seasonal: [] };
+    > = { Seasonal: [] };
 
     for (const [tid, labels] of Object.entries(longevityMap || {})) {
       if (!Array.isArray(labels) || !labels.length) continue;
@@ -559,31 +554,20 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
       if (!lib && !lc) continue;
       const allPlays = Number(lc?.effAll ?? lib?.allPlays ?? lib?.plays ?? lc?.playsAll ?? lc?.n ?? 0);
       const displayPlays = datePreset === 'all' ? allPlays : (lc ? playsForPreset(lc, datePreset) : allPlays);
-      const rw = Number(lib?.rankWeight ?? lib?.rank_weight);
-      const isAccompanied = rw === 0.25 || rw === 0.5 || rw === 0.75;
-      for (const id of ['Obsession', 'Seasonal'] as const) {
-        if (id === 'Obsession' && isAccompanied) continue;
-        const match = labels.find(l => l.id === id);
-        if (match) out[id].push({ trackId: tid, label: match, lifecycle: lc, lib, allPlays, displayPlays });
-      }
+      const match = labels.find(l => l.id === 'Seasonal');
+      if (match) out.Seasonal.push({ trackId: tid, label: match, lifecycle: lc, lib, allPlays, displayPlays });
     }
-    out.Obsession.sort((a, b) => b.displayPlays - a.displayPlays || b.allPlays - a.allPlays || a.trackId.localeCompare(b.trackId));
     out.Seasonal.sort((a, b) => b.displayPlays - a.displayPlays || b.allPlays - a.allPlays || a.trackId.localeCompare(b.trackId));
     return out;
   }, [longevityMap, trackById, itemByTrackId, dateCutoff, datePreset]);
 
-  const obsessionTrackIds = useMemo(
-    () => new Set(specialRowsById.Obsession.map(e => e.trackId)),
-    [specialRowsById.Obsession],
-  );
   const seasonalTrackIds = useMemo(
     () => new Set(specialRowsById.Seasonal.map(e => e.trackId)),
     [specialRowsById.Seasonal],
   );
 
-  const isOnlySpecialFilter =
-    activeFilters.length === 1 && (activeFilters[0] === 'Obsession' || activeFilters[0] === 'Seasonal');
-  const onlySpecialKey = isOnlySpecialFilter ? (activeFilters[0] as 'Obsession' | 'Seasonal') : null;
+  const isOnlySpecialFilter = activeFilters.length === 1 && activeFilters[0] === 'Seasonal';
+  const onlySpecialKey = isOnlySpecialFilter ? ('Seasonal' as const) : null;
   const filteredSpecial = onlySpecialKey ? specialRowsById[onlySpecialKey] : [];
 
   const filtered = useMemo(() => {
@@ -594,13 +578,12 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
           ? []
           : dateFilteredItems.filter(it => {
               if (activeFilters.includes(it.state)) return true;
-              if (activeFilters.includes('Obsession') && obsessionTrackIds.has(it.trackId)) return true;
               if (activeFilters.includes('Seasonal') && seasonalTrackIds.has(it.trackId)) return true;
               return false;
             });
     if (datePreset === 'all') return base;
     return [...base].sort((a, b) => playsForPreset(b, datePreset) - playsForPreset(a, datePreset) || b.n - a.n);
-  }, [dateFilteredItems, activeFilters, isOnlySpecialFilter, obsessionTrackIds, seasonalTrackIds, datePreset]);
+  }, [dateFilteredItems, activeFilters, isOnlySpecialFilter, seasonalTrackIds, datePreset]);
 
   const shown = filtered.slice(0, visibleLimit);
   const shownSpecial = filteredSpecial.slice(0, visibleLimit);
@@ -653,7 +636,6 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
         <div className="lifecycle-radar-wrap">
           <ActiveLifecycleRadar
             countsByState={activeCountsByState}
-            obsessionCount={specialRowsById.Obsession.length}
             activeFilters={activeFilters}
             onToggle={key => {
               setActiveFilters(prev =>
@@ -684,7 +666,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
                 const pid = lib?.apple_pid || lib?.applePid || lib?.persistentId || lc?.persistentId;
                 const inLibrary = lib ? lib.in_library !== 0 : !!pid;
                 const primaryLbl = entry.label;
-                const primaryColor = onlySpecialKey === 'Obsession' ? '#f6c453' : '#7dd3fc';
+                const primaryColor = '#7dd3fc';
 
                 const row: any = {
                   tid: entry.trackId,

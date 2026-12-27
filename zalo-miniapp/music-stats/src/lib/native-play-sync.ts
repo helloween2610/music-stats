@@ -69,6 +69,7 @@ export type NativeCompletedPlay = {
   startIntentId?: string;
   startReason?: string;
   sourcePosition?: number;
+  inLibrary?: boolean;
 };
 
 export function nativeCompletedPlayUploadRow(event: NativeCompletedPlay) {

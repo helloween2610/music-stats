@@ -72,6 +72,7 @@ import type { MetaItem } from "@/lib/metadata";
 import type { Ctx } from "@/vm";
 import { albumId } from "@/lib/albums";
 import { shouldReduceMotion } from "@/lib/motion-preference";
+import { LastPlayedText } from "@/components/music-metadata";
 import { latestLastPlayed } from "@/lib/last-played";
 import { MAC_PLAYER_EXPAND_EVENT } from "@/components/mac-trackpad-handler";
 import { readInterfacePreferences, subscribeInterfacePreferences, type NowPlayingSectionId, type SongMetadataZone, type SongMetadataZones } from "@/lib/interface-preferences";
@@ -255,7 +256,7 @@ function NativeQueueListeningStatus({ track, semantic }: { track: NativePlayerQu
     const lastPlayed = latestLastPlayed(track.lastPlayed, semantic?.lastPlayed);
     const age = lastPlayed ? elapsedAgeLabel(lastPlayed) : "—";
     return <span className="native-queue-last-played" style={lastPlayed ? { color: lastPlayedColor(lastPlayed) || "var(--meta-gray)" } : undefined}
-      aria-description={lastPlayed ? `Lần nghe cuối: ${fmtWhen(lastPlayed)}` : "Chưa có lần nghe"}>{lastPlayed ? `▷${age}` : "—"}</span>;
+      aria-description={lastPlayed ? `Lần nghe cuối: ${fmtWhen(lastPlayed)}` : "Chưa có lần nghe"}>{lastPlayed ? <LastPlayedText text={`▷${age}`}/> : "—"}</span>;
   }
   return <NativeListeningMetrics track={track} inline />;
 }
@@ -1024,7 +1025,7 @@ function QueueRow({ item, queue, index, busy, editable, horizontalGrid = false, 
       if(key==='album')return item.album?[<span key="album" className={`native-queue-album tone-${tones.album}`} style={{color:`var(--meta-${tones.album})`}}>{item.album}</span>]:[];
       if(key==='year')return item.year?[<span key="year" className={`native-queue-year tone-${tones.year}`} style={{color:`var(--meta-${tones.year})`}}>{item.year}</span>]:[];
       if(key==='added')return added?[<span key="added" className={`native-queue-added tone-${added.tone}`} style={{color:`var(--meta-${added.tone})`}} aria-description={`Thêm vào thư viện: ${fmtWhen(item.dateAdded)}`}>{added.label}</span>]:[];
-      if(key==='lastPlayed')return resolvedLastPlayed?[<span key="lastPlayed" className="native-queue-last-played" style={{color:lastPlayedColor(resolvedLastPlayed)||'var(--meta-gray)'}} aria-description={`Lần nghe cuối: ${fmtWhen(resolvedLastPlayed)}`}>▷{elapsedAgeLabel(resolvedLastPlayed)}</span>]:[];
+      if(key==='lastPlayed')return resolvedLastPlayed?[<span key="lastPlayed" className="native-queue-last-played" style={{color:lastPlayedColor(resolvedLastPlayed)||'var(--meta-gray)'}} aria-description={`Lần nghe cuối: ${fmtWhen(resolvedLastPlayed)}`}><LastPlayedText text={`▷${elapsedAgeLabel(resolvedLastPlayed)}`}/></span>]:[];
       if(key==='rank')return semantic?.allTimeRank?[<span key="rank" className="native-queue-rank num">#{semantic.allTimeRank}</span>]:[];
       if((key==='plays'||key==='listening')&&!metrics){metrics=true;return [<NativeQueueListeningStatus key="metrics" track={item} semantic={semantic}/>];}
       return [];

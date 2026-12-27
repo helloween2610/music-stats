@@ -658,7 +658,7 @@ function serverGet(c: Ctx) {
   }
   // Read-only metadata enrichment against the existing API; no Version 1 backend changes.
   if ((scr !== "today" || !!D.sum) && trendPrimaryLoaded && allTimeOverviewPrimaryLoaded && top100PrimaryLoaded && ["today", "recent", "reconciliation", "dayReplay", "insights", "memories", "overview", "top100", "artistsAll", "periodTop", "song", "artist", "album", "settings", "library", "trend", "rising", "playlists", "playlist", "topPlaylists", "releases", "savedReleases"].includes(scr)) {
-    pull("currentStreaks","/history/current-streaks?v=2",true);
+    pull("currentStreaks","/history/current-streaks?v=3",true);
     const currentSongRanksPath = "/charts/songs?window=at&limit=5000";
     pull("currentSongRanks", currentSongRanksPath, true);
     D.currentSongRankGeneration = fetchJson(currentSongRanksPath, true).generation;
@@ -778,7 +778,11 @@ function serverGet(c: Ctx) {
       pull("risingHistory", `/history/songs?top=300&months=36&asOf=${monthEnd}`);
     }
   }
-  if (scr === "artistsAll" && p.sort === "Nghe liên tiếp") pull("aat","/history/artist-streaks?rule=min7-v2");
+  if (scr === "artistsAll" && p.sort === "Nghe liên tiếp") {
+    pull("aat","/history/artist-streaks?rule=min7-v2");
+    pull("currentArtistRanks","/charts/artists?window=at&limit=500",true);
+    pull("ahist","/history/artists?top=300&months=36",true);
+  }
   else if (scr === "artistsAll") {
     const currentAsOf = D.sum?.asOf || vnToday();
     const limit=artistAllTimeLimit(p.periodListSize);

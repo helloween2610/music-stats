@@ -1,5 +1,6 @@
 import {currentStreaks} from './currentStreaks';
 import {listSongMerges} from './songMerges';
+import {addDeficitPlays,listExcessPlays,reduceExcessPlays,setExcessPlayIgnored,snapshotExcessPlaysBaseline} from './excessPlays';
 import {artistRankExcludes,setArtistRankExcluded} from './artistRankingSettings';
 import {getRandomPlayback,saveRandomPlayback} from './randomPlayback';
 import {getAlbumFavorites,saveAlbumFavorite} from './albumFavorites';
@@ -138,9 +139,9 @@ const json = (data: unknown, status = 200, extraHeaders: HeadersInit = {}) => {
  * The sync buttons only fetch new data; match and rules are the only user edits, and both can be redone.
  */
 const SYNC_POSTS = new Set(["/sync", "/library/sync-request"]);
-const USER_POSTS = new Set([...SYNC_POSTS, "/plays/native", "/plays/apple-counts/reconcile", "/plays/reconcile", "/library/native-sync", "/library/match", "/library/title-rules", "/settings/rules", "/settings/release-scan", "/settings/playlist-ranking", "/settings/playlist-ranking/preference", "/settings/playlist-ranking/projection", "/settings/alltime-ranking", "/settings/song-ranking", "/settings/gesture", "/settings/presentation", "/settings/random-playback", "/settings/album-favorites", "/settings/album-groups", "/settings/bonus", "/bonus/revoke", "/notifications/read", "/notifications/settings", "/playlist-covers/generate", "/album-covers/generate", "/artist-covers/generate", "/settings/artist-ranking", "/playlist-covers", "/playlist-versions"]);
+const USER_POSTS = new Set([...SYNC_POSTS, "/plays/native", "/plays/apple-counts/reconcile", "/plays/reconcile", "/library/native-sync", "/library/match", "/library/title-rules", "/settings/rules", "/settings/release-scan", "/settings/playlist-ranking", "/settings/playlist-ranking/preference", "/settings/playlist-ranking/projection", "/settings/alltime-ranking", "/settings/song-ranking", "/settings/gesture", "/settings/presentation", "/settings/random-playback", "/settings/album-favorites", "/settings/album-groups", "/settings/bonus", "/bonus/revoke", "/notifications/read", "/notifications/settings", "/playlist-covers/generate", "/album-covers/generate", "/artist-covers/generate", "/settings/artist-ranking", "/playlist-covers", "/playlist-versions", "/settings/excess-plays/reduce", "/settings/excess-plays/add", "/settings/excess-plays/ignore", "/settings/excess-plays/snapshot-baseline"]);
 const USER_DELETES = new Set(["/library/title-rules", "/settings/album-groups"]);
-const USER_ONLY_GETS = new Set(["/settings/song-merges",
+const USER_ONLY_GETS = new Set(["/settings/song-merges", "/settings/excess-plays",
   "/settings/presentation",
   "/settings/random-playback", "/settings/album-favorites", "/settings/album-groups",
   "/settings/bonus", "/bonus/events", "/bonus/track", "/bonus/dashboard",
@@ -289,7 +290,7 @@ export default {
 } satisfies ExportedHandler<Env, WorkerQueueMessage>;
 
 // Cheap, per-user-action or debug routes are never cached.
-const NO_CACHE = new Set(["/settings/song-merges","/settings/artist-ranking", "/artist-covers/generate", "/native-player/version", "/library/identity", "/data-version", "/library/generation", "/library/metadata", "/library/sync-request", "/artwork", "/usage", "/library/title-rules", "/library/baseline-sync", "/status", "/recent", "/plays/reconciliation", "/library", "/library/playlists", "/library/playlists/local-projection", "/library/unmatched", "/library/search", "/settings/rules", "/settings/release-scan", "/settings/playlist-ranking", "/settings/playlist-ranking/preference", "/settings/alltime-ranking", "/settings/song-ranking", "/settings/gesture", "/settings/presentation", "/settings/random-playback", "/settings/album-favorites", "/settings/album-groups", "/settings/bonus", "/bonus/events", "/bonus/revoke", "/board/compute", "/notifications", "/notifications/settings", "/playlist-covers", "/playlist-covers/image", "/playlist-covers/generate", "/local-sync/manifest", "/local-sync/snapshot", "/local-sync/delta"]);
+const NO_CACHE = new Set(["/settings/song-merges","/settings/excess-plays","/settings/excess-plays/reduce","/settings/excess-plays/add","/settings/excess-plays/ignore","/settings/excess-plays/snapshot-baseline","/settings/artist-ranking", "/artist-covers/generate", "/native-player/version", "/library/identity", "/data-version", "/library/generation", "/library/metadata", "/library/sync-request", "/artwork", "/usage", "/library/title-rules", "/library/baseline-sync", "/status", "/recent", "/plays/reconciliation", "/library", "/library/playlists", "/library/playlists/local-projection", "/library/unmatched", "/library/search", "/settings/rules", "/settings/release-scan", "/settings/playlist-ranking", "/settings/playlist-ranking/preference", "/settings/alltime-ranking", "/settings/song-ranking", "/settings/gesture", "/settings/presentation", "/settings/random-playback", "/settings/album-favorites", "/settings/album-groups", "/settings/bonus", "/bonus/events", "/bonus/revoke", "/board/compute", "/notifications", "/notifications/settings", "/playlist-covers", "/playlist-covers/image", "/playlist-covers/generate", "/local-sync/manifest", "/local-sync/snapshot", "/local-sync/delta"]);
 
 /** All-time / history / detail numbers (see cache.ts); today and period charts are fast. */
 function isSlow(url: URL) {
@@ -1003,6 +1004,42 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
       return row?json({row}):json({error:'Invalid album favorite'},400);
     }
     return json({rows:await getAlbumFavorites(env.DB)});
+  }
+
+  if (url.pathname === "/settings/excess-plays") {
+    if (req.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+    return json({ rows: await listExcessPlays(env) });
+  }
+
+  if (url.pathname === "/settings/excess-plays/reduce") {
+    if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+    const body = (await req.json().catch(() => ({}))) as { trackId?: unknown; amount?: unknown };
+    const result = await reduceExcessPlays(env, body);
+    if ("error" in result) return json(result, 400);
+    await bumpVersion(env, `reduced ${result.reduced} excess plays on ${result.trackId}`, true);
+    return json(result);
+  }
+
+  if (url.pathname === "/settings/excess-plays/add") {
+    if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+    const body = (await req.json().catch(() => ({}))) as { trackId?: unknown; amount?: unknown };
+    const result = await addDeficitPlays(env, body);
+    if ("error" in result) return json(result, 400);
+    await bumpVersion(env, `added ${result.added} deficit plays on ${result.trackId}`, true);
+    return json(result);
+  }
+
+  if (url.pathname === "/settings/excess-plays/ignore") {
+    if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+    const body = (await req.json().catch(() => ({}))) as { trackId?: unknown; ignored?: unknown };
+    const result = await setExcessPlayIgnored(env, body);
+    if ("error" in result) return json(result, 400);
+    return json(result);
+  }
+
+  if (url.pathname === "/settings/excess-plays/snapshot-baseline") {
+    if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+    return json(await snapshotExcessPlaysBaseline(env));
   }
 
   if (url.pathname === "/settings/song-merges") {

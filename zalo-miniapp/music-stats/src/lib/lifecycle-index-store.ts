@@ -9,7 +9,7 @@ export interface TrackLifecycleBadge {
   reason?: string;
 }
 
-const STORAGE_KEY = 'music_stats_song_lifecycle_index_v1';
+const STORAGE_KEY = 'music_stats_song_lifecycle_index_v2';
 
 let stateMap: Record<string, TrackLifecycleBadge> = {};
 let loadedDate = '';
@@ -61,9 +61,15 @@ export function ensureLifecycleIndexLoaded(): void {
   const today = vnToday();
   if (fetchStarted && loadedDate === today) return;
   fetchStarted = true;
-  const path = `/insights/lifecycle?kind=song&asOf=${encodeURIComponent(today)}`;
+  const path = `/insights/lifecycle?kind=song&asOf=${encodeURIComponent(today)}&v=5`;
   void getSavedData(path)
-    .catch(() => getFresh(path))
+    .then((cached: any) => {
+      if (Array.isArray(cached?.items) && !Object.keys(stateMap).length) {
+        hydrateLifecycleIndex(String(cached.asOf || today), cached.items);
+      }
+    })
+    .catch(() => {});
+  void getFresh(path)
     .then((res: any) => {
       if (Array.isArray(res?.items)) {
         hydrateLifecycleIndex(String(res.asOf || today), res.items);
@@ -72,7 +78,7 @@ export function ensureLifecycleIndexLoaded(): void {
       }
     })
     .catch(() => {
-      fetchStarted = false;
+      if (!Object.keys(stateMap).length) fetchStarted = false;
     });
 }
 

@@ -8,23 +8,35 @@ export function compactStreakRange(start: string, end: string): string {
 }
 
 /** Enrich view rows only; current streaks are independent of all-time best runs. */
+export type StreakEntityKind = 'song' | 'album' | 'artist';
 let currentSongStreaks=new Map<string,number>();
-let maxCurrentSongStreak=0;
+let maxCurrentStreakByKind:Record<StreakEntityKind,number>={song:0,album:0,artist:0};
 let maxCurrentAnyStreak=0;
 export const currentSongStreakDays=(trackId:string|number|undefined)=>currentSongStreaks.get(String(trackId||''))||0;
-export const maxCurrentStreakDays=()=>maxCurrentSongStreak || maxCurrentAnyStreak;
+export const maxCurrentStreakDays=(kind:StreakEntityKind='song')=>maxCurrentStreakByKind[kind] || maxCurrentAnyStreak;
 export function attachCurrentStreaks(view:any, data:any) {
   const counts=new Map<string,number>((data?.rows || []).map((r:any)=>[`${r.kind}:${r.entity_key}`,Number(r.streakDays)]));
   if(Array.isArray(data?.rows)){
     currentSongStreaks=new Map(data.rows.filter((r:any)=>r.kind==='song').map((r:any)=>[String(r.entity_key),Number(r.streakDays)||0]));
-    let maxSong=0;
+    const byKind:Record<StreakEntityKind,number>={song:0,album:0,artist:0};
     let maxAny=0;
     for(const r of data.rows){
       const d=Number(r?.streakDays)||0;
-      if(d>maxAny)maxAny=d;
-      if(r?.kind==='song' && d>maxSong)maxSong=d;
+      const rec=Number(r?.recordMaxDays)||0;
+      const ref=Math.max(d,rec);
+      if(ref>maxAny)maxAny=ref;
+      if((r?.kind==='song' || r?.kind==='album' || r?.kind==='artist') && ref>byKind[r.kind as StreakEntityKind]){
+        byKind[r.kind as StreakEntityKind]=ref;
+      }
     }
-    maxCurrentSongStreak=maxSong;
+    if(data?.recordMaxByKind){
+      for(const k of ['song','album','artist'] as const){
+        const rec=Number(data.recordMaxByKind[k])||0;
+        if(rec>byKind[k])byKind[k]=rec;
+        if(rec>maxAny)maxAny=rec;
+      }
+    }
+    maxCurrentStreakByKind=byKind;
     maxCurrentAnyStreak=maxAny;
   }
   const seen=new WeakSet<object>();

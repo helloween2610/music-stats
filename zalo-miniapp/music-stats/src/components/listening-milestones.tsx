@@ -679,7 +679,7 @@ export function ListeningMilestonesSection({
           b => b.seg.startDate <= range.end && b.seg.endDate >= range.start,
         );
         host =
-          overlapping.find(b => b.seg.state === 'dominance' || b.seg.state === 'golden_age' || b.seg.state === 'peak') ||
+          overlapping.find(b => b.seg.state === 'obsession' || b.seg.state === 'dominance' || b.seg.state === 'golden_age' || b.seg.state === 'peak') ||
           overlapping[overlapping.length - 1];
         if (host) {
           host.extras.push(ex);
@@ -829,13 +829,13 @@ export function ListeningMilestonesSection({
         <div className="ms-heading-left">
           <div className="sec">{useUnifiedTimeline ? 'Vòng đời' : 'Cột mốc nghe nhạc'}</div>
           {longevityIcons
-            .filter(l => (l.id === 'Obsession' && !hideObsession && lifecycle?.current?.state !== 'evergreen') || l.id === 'Seasonal')
+            .filter(l => l.id === 'Seasonal')
             .slice(0, 1)
             .map(l => (
               <span
                 key={l.id}
                 className="lifecycle-state-pill"
-                style={{ ['--lc-color' as any]: l.id === 'Obsession' ? '#c4b5fd' : '#7dd3fc' }}
+                style={{ ['--lc-color' as any]: '#7dd3fc' }}
                 title={LONGEVITY_LABEL_META[l.id]?.displayName || l.displayName}
               >
                 <span>{l.icon}</span>
@@ -993,7 +993,7 @@ export function ListeningMilestonesSection({
                 const isOpen = selectedIntervalIdx === segIdx;
                 const isSinglePlayPastRevival =
                   (seg.state === 'revival' || seg.state === 'comeback') && seg.playsInInterval === 1 && seg.endDate !== today;
-                const isPeakLike = seg.state === 'peak' || seg.state === 'golden_age' || seg.state === 'dominance';
+                const isPeakLike = seg.state === 'obsession' || seg.state === 'peak' || seg.state === 'golden_age' || seg.state === 'dominance';
                 return (
                   <div
                     key={entry.key}

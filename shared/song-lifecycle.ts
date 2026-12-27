@@ -11,6 +11,7 @@ function shiftYmd(ymd: string, deltaDays: number): string {
 export const SONG_LIFECYCLE_FORMULA_VERSION = 'f49-song-lifecycle-v1';
 
 export type SongLifecycleState =
+  | 'obsession'
   | 'dormant'
   | 'revival'
   | 'discovery'
@@ -75,6 +76,7 @@ export const SONG_LIFECYCLE_META: Record<
   SongLifecycleState,
   { label: string; shortLabel: string; order: number; color: string }
 > = {
+  obsession: { label: 'Mê mẩn', shortLabel: 'Mê mẩn', order: 0, color: '#c4b5fd' },
   peak: { label: 'Đỉnh cao', shortLabel: 'Đỉnh cao', order: 1, color: '#f5b841' },
   growing: { label: 'Tăng trưởng', shortLabel: 'Tăng trưởng', order: 2, color: '#6ee7a8' },
   revival: { label: 'Hồi sinh', shortLabel: 'Hồi sinh', order: 3, color: '#f29bc5' },
@@ -151,6 +153,8 @@ function classifySingleDay(params: {
   n: number;
   p: number;
   a: number;
+  n15: number;
+  a15: number;
   g: number;
   firstPlayDate: string;
   firstDayNum: number;
@@ -168,6 +172,8 @@ function classifySingleDay(params: {
     n,
     p,
     a,
+    n15,
+    a15,
     g,
     firstPlayDate,
     firstDayNum,
@@ -196,13 +202,21 @@ function classifySingleDay(params: {
     state = 'revival';
     reason = `Trở lại sau ${activeRevival.gapDays} ngày nghỉ (${activeRevival.playsBeforeGap} lượt trước đó)`;
     anchorDate = activeRevival.returnDate;
-  } else if (daysSinceFirst >= 0 && daysSinceFirst < 14) {
+  } else if (
+    !hasBaseline &&
+    daysSinceFirst >= 0 &&
+    daysSinceFirst < 14 &&
+    n >= 3 &&
+    a >= 2 &&
+    !(daysSinceFirst >= 10 && n15 >= 15 && a15 >= 7)
+  ) {
     state = 'discovery';
-    reason = hasBaseline
-      ? `Lần đầu ghi nhận chi tiết cách đây ${daysSinceFirst} ngày`
-      : `Lần đầu nghe cách đây ${daysSinceFirst} ngày (${n} lượt)`;
+    reason = `Bài mới trong 14 ngày (${n} lượt trên ${a} ngày, từ ${firstPlayDate})`;
     anchorDate = firstPlayDate;
-  } else if (n >= 8 && a >= 4 && n >= maxW30UpToDate && n > p) {
+  } else if (n15 >= 15 && a15 >= 7) {
+    state = 'obsession';
+    reason = `Nghe dồn W15 (${n15} lượt trên ${a15} ngày)`;
+  } else if (n >= 15 && a >= 7 && n >= maxW30UpToDate && n > p) {
     state = 'peak';
     reason = `Đạt cực đại W30 (${n} lượt trên ${a} ngày, so với P30: ${p})`;
   } else if (n >= 4 && a >= 2 && n - p >= 3 && n >= 1.5 * p) {
@@ -252,12 +266,15 @@ export function evaluateSongLifecycleAt(
   const baselinePlays = Math.max(0, Number(options.baselinePlays || 0));
   const earliestDataDate = options.earliestDataDate || CANONICAL_PLAYS_START_DATE;
   const asOfDayNum = Math.floor(Date.parse(`${asOf}T00:00:00Z`) / 86_400_000);
+  const w15StartNum = asOfDayNum - 14;
   const w30StartNum = asOfDayNum - 29;
   const p30StartNum = asOfDayNum - 59;
   const p30EndNum = asOfDayNum - 30;
 
   let n = 0;
   let a = 0;
+  let n15 = 0;
+  let a15 = 0;
   let p = 0;
   const activeMonths = new Set<string>();
   const targetMonths = prev12CompletedMonths(asOf);
@@ -278,6 +295,10 @@ export function evaluateSongLifecycleAt(
     if (pt.dayNum >= w30StartNum && pt.dayNum <= asOfDayNum) {
       n += pt.plays;
       a += 1;
+      if (pt.dayNum >= w15StartNum) {
+        n15 += pt.plays;
+        a15 += 1;
+      }
     } else if (pt.dayNum >= p30StartNum && pt.dayNum <= p30EndNum) {
       p += pt.plays;
     }
@@ -305,6 +326,8 @@ export function evaluateSongLifecycleAt(
     n,
     p,
     a,
+    n15,
+    a15,
     g,
     firstPlayDate: first.date,
     firstDayNum: first.dayNum,
@@ -355,8 +378,11 @@ export function buildSongLifecycleTimeline(
   }
 
   let wEnd = 0; // first index > dayNum
+  let w15Start = 0; // first index >= dayNum - 14
   let wStart = 0; // first index >= dayNum - 29
   let pStart = 0; // first index >= dayNum - 59
+  let w15Plays = 0;
+  let w15Days = 0;
   let wPlays = 0;
   let wDays = 0;
   let pPlays = 0;
@@ -376,6 +402,8 @@ export function buildSongLifecycleTimeline(
     const dayDate = new Date(dNum * 86_400_000).toISOString().slice(0, 10);
 
     while (wEnd < pts.length && pts[wEnd].dayNum <= dNum) {
+      w15Plays += pts[wEnd].plays;
+      w15Days += 1;
       wPlays += pts[wEnd].plays;
       wDays += 1;
       lastSeenIdx = wEnd;
@@ -385,6 +413,11 @@ export function buildSongLifecycleTimeline(
         burstLeft++;
       }
       wEnd++;
+    }
+    while (w15Start < wEnd && pts[w15Start].dayNum < dNum - 14) {
+      w15Plays -= pts[w15Start].plays;
+      w15Days -= 1;
+      w15Start++;
     }
     while (wStart < wEnd && pts[wStart].dayNum < dNum - 29) {
       wPlays -= pts[wStart].plays;
@@ -428,6 +461,8 @@ export function buildSongLifecycleTimeline(
       n: wPlays,
       p: pPlays,
       a: wDays,
+      n15: w15Plays,
+      a15: w15Days,
       g,
       firstPlayDate: first.date,
       firstDayNum: first.dayNum,

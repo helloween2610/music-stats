@@ -4638,11 +4638,21 @@ final class CloudPlayStore {
                   SELECT *,julianday(day)-ROW_NUMBER() OVER(PARTITION BY kind,entity_key ORDER BY day) island FROM days
                 ), runs AS (
                   SELECT kind,entity_key,COUNT(*) streakDays,MIN(day) streakStart,MAX(day) streakEnd FROM islands GROUP BY kind,entity_key,island
+                ), record_max AS (
+                  SELECT kind,MAX(streakDays) recordMaxDays FROM runs GROUP BY kind
                 )
-                SELECT kind,entity_key,streakDays,streakStart,streakEnd FROM runs
-                WHERE streakEnd>=date(?1,'-1 day') AND streakDays>=CASE WHEN kind='song' THEN 2 ELSE 3 END
+                SELECT r.kind,r.entity_key,r.streakDays,r.streakStart,r.streakEnd,COALESCE(rm.recordMaxDays,r.streakDays) recordMaxDays
+                FROM runs r LEFT JOIN record_max rm ON rm.kind=r.kind
+                WHERE r.streakEnd>=date(?1,'-1 day') AND r.streakDays>=CASE WHEN r.kind='song' THEN 2 ELSE 3 END
                 """, [asOf, json])
-            return ["asOf": asOf, "rows": rows]
+            var recordMaxByKind: [String: Int] = ["song": 0, "album": 0, "artist": 0]
+            for row in rows {
+                if let kind = row["kind"] as? String, recordMaxByKind[kind] != nil {
+                    let m = (row["recordMaxDays"] as? Int) ?? Int((row["recordMaxDays"] as? Int64) ?? 0)
+                    if m > (recordMaxByKind[kind] ?? 0) { recordMaxByKind[kind] = m }
+                }
+            }
+            return ["asOf": asOf, "rows": rows, "recordMaxByKind": recordMaxByKind]
         }
     }
 

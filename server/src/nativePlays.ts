@@ -22,6 +22,7 @@ export interface NativePlayEvent {
   startReason?: unknown;
   startIntentId?: unknown;
   sourcePosition?: unknown;
+  inLibrary?: unknown;
 }
 
 interface PlayCandidate {
@@ -202,6 +203,7 @@ export async function importNativePlays(env: Env, body: unknown) {
     const startIntentId = text(event.startIntentId, 128);
     const rawPosition = Number(event.sourcePosition);
     const sourcePosition = Number.isSafeInteger(rawPosition) && rawPosition >= 0 ? rawPosition : null;
+    const inLibrary = typeof event.inLibrary === "boolean" ? event.inLibrary : null;
     // iPhone recovers context only from its durable frozen Sleep queue, exact
     // member and single-count completion. Keep generic AP/count recovery excluded.
     const apCompletion = /^apple-music:([a-f0-9]{16}):(\d+):c:1:(\d+)$/i.exec(eventId);
@@ -213,7 +215,7 @@ export async function importNativePlays(env: Env, body: unknown) {
       || (eventId.startsWith('apple-music:') && !qualifiedSleepRecovery)
       ? null : normalizeSleepContext(event.sleepContext);
     return { sleepEvidenceId:eventId, sleepContext: sleepContext && sleepContext.activatedAt <= completedAt ? sleepContext : null, eventId, title, artist, album, persistentId, explicitTrackId, startedAt, completedAt, duration, device,
-      startReason, startIntentId, sourcePosition };
+      startReason, startIntentId, sourcePosition, inLibrary };
   });
   const invalidEvent = (event: typeof events[number]) => !/^[A-Za-z0-9._:-]{8,80}$/.test(event.eventId)
     || !event.title || !event.artist || !Number.isFinite(event.startedAt) || !Number.isFinite(event.completedAt)
@@ -240,12 +242,17 @@ export async function importNativePlays(env: Env, body: unknown) {
   const resolveTrack = env.DB.prepare(
     `SELECT id, apple_pid, key_title, key_artist, key_album_artist, key_album
      FROM tracks
-     WHERE id = NULLIF(?1, '') OR apple_pid = NULLIF(?2, '')
-        OR (key_title = ?3 AND (key_artist = ?4 OR key_album_artist = ?4))
+     WHERE in_library = 1
+       AND (id = NULLIF(?1, '') OR apple_pid = NULLIF(?2, '')
+         OR (key_title = ?3 AND (key_artist = ?4 OR key_album_artist = ?4)))
      ORDER BY id`,
   );
   const resolvedEvents = [] as Array<typeof valid[number] & { resolvedTrackId: string | null }>;
   for (const event of valid) {
+    if (event.inLibrary === false) {
+      rejectedEvents.push({ eventId: event.eventId || null, error: "not_in_library" });
+      continue;
+    }
     const titleKey = matchKey(event.title);
     const artistKey = matchKey(event.artist);
     const albumKey = matchKey(event.album);
@@ -261,10 +268,22 @@ export async function importNativePlays(env: Env, body: unknown) {
       if (row.key_title !== titleKey || (row.key_artist !== artistKey && row.key_album_artist !== artistKey)) return false;
       return albumKey ? row.key_album === albumKey : true;
     }) : [];
+    const resolvedTrackId = explicit?.id ?? persistent?.id ?? (textual.length === 1 ? textual[0].id : null);
+    if (!resolvedTrackId && event.inLibrary !== true) {
+      rejectedEvents.push({ eventId: event.eventId || null, error: "not_in_library" });
+      continue;
+    }
     resolvedEvents.push({
       ...event,
-      resolvedTrackId: explicit?.id ?? persistent?.id ?? (textual.length === 1 ? textual[0].id : null),
+      resolvedTrackId,
     });
+  }
+  if (!resolvedEvents.length) {
+    return {
+      received: events.length, valid: valid.length, inserted: 0,
+      reconciled: 0, duplicates: 0, rejected: rejectedEvents.length,
+      acceptedEventIds: [] as string[], acceptedStartIntentIds: [] as string[], rejectedEvents,
+    } as const;
   }
 
   // Save evidence before acknowledging any retry/alias. Count-only late updates
@@ -474,7 +493,7 @@ export async function importNativePlays(env: Env, body: unknown) {
   return {
     estimatedCount,
     ok: true, received: events.length, valid: valid.length, inserted, reconciled, duplicates,
-    rejected: rejected.length, acceptedEventIds,
+    rejected: rejectedEvents.length, acceptedEventIds,
     acceptedStartIntentIds: [...new Set(resolvedEvents.filter(event=>acceptedEventIds.includes(event.eventId)).map(event=>event.startIntentId).filter(Boolean))],
     rejectedEvents,
   };

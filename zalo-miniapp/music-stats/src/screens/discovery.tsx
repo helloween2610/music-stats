@@ -26,7 +26,7 @@ import { PlaylistShortcutSheet, ShortcutTarget, songShortcut, artistShortcut, al
 import { ArtworkRank } from '@/components/artwork-rank';
 import { AppleMusicArtwork } from '@/components/apple-music-artwork';
 import { Chips, Thumb } from '@/components/ui';
-import { MusicMetadata, SongTitle } from '@/components/music-metadata';
+import { LastPlayedText, MusicMetadata, SongTitle } from '@/components/music-metadata';
 import { ReleaseExclusionSettings } from '@/components/release-exclusion-settings';
 import { canonicalAlbum } from '@/lib/album-groups';
 import { collectionMetadata, durationLabel, releaseTone, type MetaItem } from '@/lib/metadata';
@@ -393,7 +393,7 @@ function NewPlaylistSection({title,rows,snapshot,library,c,kind}:{title:string;r
         const lastPlayed=stats?.metadata.find(item=>item.title==='Lần nghe cuối') || {title:'Lần nghe cuối',text:'-',tone:'gray' as const};
         return <PlaylistMenuTarget key={playlist.id} playlist={playlist} c={c} library={library}><button type="button" className="playlist-tile overview-playlist-tile list-display-playlist new-playlist-tile" style={playlistTileToneStyle(playlist.id)} onClick={()=>c.go('playlist',playlist.id)} aria-label={`Mở playlist: ${playlist.name}`}>
           <PlaylistName className="playlist-tile-name" playlistId={playlist.id} name={playlist.name} label={label}/>
-          <span className="new-playlist-meta num"><span>{vn(trackCount)}♪</span><span style={lastPlayed?.color?{color:lastPlayed.color}:undefined}>{lastPlayed?.text || '▷—'}</span></span>
+          <span className="new-playlist-meta num"><span>{vn(trackCount)}♪</span><span style={lastPlayed?.color?{color:lastPlayed.color}:undefined}><LastPlayedText text={lastPlayed?.text || '▷—'}/></span></span>
         </button></PlaylistMenuTarget>;
       })}
     </HorizontalStrip>
