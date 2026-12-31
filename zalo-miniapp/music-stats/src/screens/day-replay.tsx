@@ -1,14 +1,30 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildListeningSessions, type ListeningMode, type ListeningSession, type SessionRawPlay } from '../../../../shared/listening-sessions';
 import { fmtSessionDurCompact } from '@/components/listening-sessions-view';
-import { ListeningModesView } from '@/components/listening-modes-view';
-import { MusicalCalendarView } from '@/components/musical-calendar-view';
-import { CurrentAffinityView } from '@/components/current-affinity-view';
-import { PersonalRecordsView } from '@/components/personal-records-view';
-import { OnThisDayView, OnThisMonthView } from '@/components/on-this-day-view';
-import { SongLifecyclePanel } from '@/components/song-lifecycle-panel';
 import { LastPlayedText } from '@/components/music-metadata';
+import { PanelErrorBoundary } from '@/components/panel-error-boundary';
 
+const LazyListeningModesView = lazy(() =>
+  import('@/components/listening-modes-view').then(m => ({ default: m.ListeningModesView })),
+);
+const LazyMusicalCalendarView = lazy(() =>
+  import('@/components/musical-calendar-view').then(m => ({ default: m.MusicalCalendarView })),
+);
+const LazyCurrentAffinityView = lazy(() =>
+  import('@/components/current-affinity-view').then(m => ({ default: m.CurrentAffinityView })),
+);
+const LazyPersonalRecordsView = lazy(() =>
+  import('@/components/personal-records-view').then(m => ({ default: m.PersonalRecordsView })),
+);
+const LazyOnThisDayView = lazy(() =>
+  import('@/components/on-this-day-view').then(m => ({ default: m.OnThisDayView })),
+);
+const LazyOnThisMonthView = lazy(() =>
+  import('@/components/on-this-day-view').then(m => ({ default: m.OnThisMonthView })),
+);
+const LazySongLifecyclePanel = lazy(() =>
+  import('@/components/song-lifecycle-panel').then(m => ({ default: m.SongLifecyclePanel })),
+);
 const LazyMusicalErasPanel = lazy(() =>
   import('@/components/musical-eras-panel').then(m => ({ default: m.MusicalErasPanel })),
 );
@@ -203,7 +219,9 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
   }, [c.p?.focusEraId, c.p?.openJourney]);
 
   useEffect(() => {
-    if (c.id === 'bonus' || c.p?.bonusTrackId) {
+    if (c.id === 'eras') {
+      setViewMode('eras');
+    } else if (c.id === 'bonus' || c.p?.bonusTrackId) {
       setViewMode('bonus');
     } else if (c.id === 'lifecycle') {
       setViewMode('lifecycle');
@@ -551,40 +569,64 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
       </div>
 
       {viewMode === 'eras' ? (
-        <Suspense fallback={<div className="note pretty" role="status">Đang tải kỷ nguyên âm nhạc…</div>}>
-          <LazyMusicalErasPanel c={c} vm={vm} />
-        </Suspense>
+        <PanelErrorBoundary label="Eras" resetKey="eras">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải kỷ nguyên âm nhạc…</div>}>
+            <LazyMusicalErasPanel c={c} vm={vm} />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : viewMode === 'calendar' ? (
-        <MusicalCalendarView
-          vm={vm}
-          c={c}
-          initialYear={calendarPos.year}
-          initialMonth={calendarPos.month}
-          onCalendarPositionChange={(y, m) => setCalendarPos(prev => (prev.year === y && prev.month === m ? prev : { year: y, month: m }))}
-          onOpenDate={ymd => {
-            setDayScope('day');
-            setDate(ymd);
-            setViewMode('day');
-          }}
-        />
+        <PanelErrorBoundary label="Lịch nghe" resetKey="calendar">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải lịch nghe…</div>}>
+            <LazyMusicalCalendarView
+              vm={vm}
+              c={c}
+              initialYear={calendarPos.year}
+              initialMonth={calendarPos.month}
+              onCalendarPositionChange={(y, m) => setCalendarPos(prev => (prev.year === y && prev.month === m ? prev : { year: y, month: m }))}
+              onOpenDate={ymd => {
+                setDayScope('day');
+                setDate(ymd);
+                setViewMode('day');
+              }}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : viewMode === 'modes' ? (
-        <ListeningModesView vm={vm} c={c} />
+        <PanelErrorBoundary label="Chế độ nghe" resetKey="modes">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải chế độ nghe…</div>}>
+            <LazyListeningModesView vm={vm} c={c} />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : viewMode === 'affinity' ? (
-        <CurrentAffinityView vm={vm} c={c} />
+        <PanelErrorBoundary label="Yêu thích 15 ngày" resetKey="affinity">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải bảng yêu thích…</div>}>
+            <LazyCurrentAffinityView vm={vm} c={c} />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : viewMode === 'lifecycle' ? (
-        <SongLifecyclePanel vm={vm} c={c} />
+        <PanelErrorBoundary label="Vòng đời bài hát" resetKey="lifecycle">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải vòng đời bài hát…</div>}>
+            <LazySongLifecyclePanel vm={vm} c={c} />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : viewMode === 'bonus' ? (
-        <Suspense fallback={<div className="note pretty" role="status">Đang tải phân tích thưởng &amp; phạt…</div>}>
-          <LazyBonusDashboardView
-            c={c}
-            inline
-            initialTrackId={c.p.bonusTrackId}
-            initialTrackTitle={c.p.bonusTrackTitle}
-            resolveTrackArtwork={resolveBonusArtwork}
-          />
-        </Suspense>
+        <PanelErrorBoundary label="Điểm thưởng & phạt" resetKey="bonus">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải phân tích thưởng &amp; phạt…</div>}>
+            <LazyBonusDashboardView
+              c={c}
+              inline
+              initialTrackId={c.p.bonusTrackId}
+              initialTrackTitle={c.p.bonusTrackTitle}
+              resolveTrackArtwork={resolveBonusArtwork}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : viewMode === 'records' ? (
-        <PersonalRecordsView vm={vm} c={c} />
+        <PanelErrorBoundary label="Kỷ lục cá nhân" resetKey="records">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải kỷ lục cá nhân…</div>}>
+            <LazyPersonalRecordsView vm={vm} c={c} />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : (
         <>
       <div className="day-replay-quick-cards" role="group" aria-label="Chọn nhanh ngày">
@@ -632,21 +674,29 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
       </div>
 
       {dayScope === 'onThisDay' ? (
-        <OnThisDayView vm={vm} c={c} />
+        <PanelErrorBoundary label="Ngày này năm xưa" resetKey="onThisDay">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải Ngày này năm xưa…</div>}>
+            <LazyOnThisDayView vm={vm} c={c} />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : dayScope === 'onThisMonth' ? (
-        <OnThisMonthView
-          vm={vm}
-          c={c}
-          onOpenMonth={ym => {
-            setMonthYm(ym);
-            setDayScope('month');
-            setExpandedWeekSessionIds({});
-          }}
-          onOpenCalendar={ym => {
-            setCalendarPos({ year: Number(ym.slice(0, 4)), month: Number(ym.slice(5, 7)) });
-            setViewMode('calendar');
-          }}
-        />
+        <PanelErrorBoundary label="Tháng này năm xưa" resetKey="onThisMonth">
+          <Suspense fallback={<div className="note pretty" role="status">Đang tải Tháng này năm xưa…</div>}>
+            <LazyOnThisMonthView
+              vm={vm}
+              c={c}
+              onOpenMonth={ym => {
+                setMonthYm(ym);
+                setDayScope('month');
+                setExpandedWeekSessionIds({});
+              }}
+              onOpenCalendar={ym => {
+                setCalendarPos({ year: Number(ym.slice(0, 4)), month: Number(ym.slice(5, 7)) });
+                setViewMode('calendar');
+              }}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : (
         <>
       <div className="day-replay-toolbar">

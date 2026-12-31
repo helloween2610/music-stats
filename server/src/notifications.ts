@@ -206,11 +206,20 @@ export async function getNotificationSettings(env:Env):Promise<NotificationSetti
   const row=await env.DB.prepare("SELECT value FROM settings WHERE key='notification_settings'").first<{value:string}>();
   try{return {...DEFAULT_NOTIFICATION_SETTINGS,...JSON.parse(row?.value || '{}')};}catch{return {...DEFAULT_NOTIFICATION_SETTINGS};}
 }
+async function bumpNotificationsRevision(db:D1Database){
+  try{
+    await db.prepare("INSERT INTO cache_revisions(domain,period,revision) VALUES('notifications','*',1) ON CONFLICT(domain,period) DO UPDATE SET revision=revision+1").bind().run();
+  }catch{
+    // Minimal test fixtures may not create cache_revisions.
+  }
+}
+
 export async function saveNotificationSettings(env:Env,input:unknown):Promise<NotificationSettings>{
   const current=await getNotificationSettings(env),body=input&&typeof input==='object'?input as Record<string,unknown>:{};
   const next={...current};
   for(const key of Object.keys(DEFAULT_NOTIFICATION_SETTINGS) as (keyof NotificationSettings)[])if(typeof body[key]==='boolean')next[key]=body[key] as boolean;
   await env.DB.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('notification_settings',?1)").bind(JSON.stringify(next)).run();
+  await bumpNotificationsRevision(env.DB);
   return next;
 }
 
@@ -219,6 +228,7 @@ const enabled=(settings:NotificationSettings,row:NotificationEvent)=>row.type===
   :row.type.startsWith('release_')?settings.releases:row.type==='daily_digest'?settings.dailyDigest:true;
 
 export async function storeNotificationEvents(env:Env,rows:NotificationEvent[]){
+  if(!rows.length)return;
   for(let i=0;i<rows.length;i+=50){
     await env.DB.batch(rows.slice(i,i+50).map(row=>env.DB.prepare(`INSERT INTO notification_events
       (id,fingerprint,type,entity_kind,entity_id,title,body,priority,route,payload,event_at)
@@ -226,6 +236,7 @@ export async function storeNotificationEvents(env:Env,rows:NotificationEvent[]){
       ON CONFLICT(fingerprint) DO UPDATE SET title=excluded.title,body=excluded.body,priority=excluded.priority,route=excluded.route,payload=excluded.payload,event_at=excluded.event_at`)
       .bind(row.id,row.fingerprint,row.type,row.entity_kind,row.entity_id,row.title,row.body,row.priority,row.route,JSON.stringify(row.payload),row.event_at)));
   }
+  await bumpNotificationsRevision(env.DB);
 }
 
 export async function refreshDailyDigest(env:Env,day:string){
@@ -337,8 +348,9 @@ export async function listNotifications(env:Env,limit=50,before?:string|null){
 
 export async function markNotificationsRead(env:Env,input:unknown){
   const body=input&&typeof input==='object'?input as any:{};
-  if(body.all===true){await env.DB.prepare("UPDATE notification_events SET read_at=datetime('now') WHERE read_at IS NULL").run();return;}
+  if(body.all===true){await env.DB.prepare("UPDATE notification_events SET read_at=datetime('now') WHERE read_at IS NULL").run();await bumpNotificationsRevision(env.DB);return;}
   const ids=Array.isArray(body.ids)?body.ids.filter((id:unknown)=>typeof id==='string').slice(0,50):[];
   if(!ids.length)return;
   await env.DB.prepare(`UPDATE notification_events SET read_at=datetime('now') WHERE id IN (${ids.map((_:string,i:number)=>`?${i+1}`).join(',')})`).bind(...ids).run();
+  await bumpNotificationsRevision(env.DB);
 }

@@ -460,21 +460,35 @@ export function buildShuffledQueue(
       }
     }
     if (withEnergy.length >= 3) {
+      // Soft energy ordering: add bounded random jitter (±17.5% of the playlist's energy span)
+      // so the queue follows the overall energy curve without deterministically pinning track #1
+      // to the exact same lowest/highest-RMS song on every shuffle.
+      let minE = Infinity;
+      let maxE = -Infinity;
+      for (const item of withEnergy) {
+        if (item.energy < minE) minE = item.energy;
+        if (item.energy > maxE) maxE = item.energy;
+      }
+      const jitterSpan = Math.max(0.04, (maxE - minE) * 0.35);
+      const jittered = withEnergy.map(item => ({
+        unit: item.unit,
+        sortEnergy: item.energy + (rng() - 0.5) * jitterSpan,
+      }));
       let orderedAnchors: SmartShuffleUnit[];
       if (energyArc === 'windDown') {
-        withEnergy.sort((a, b) => b.energy - a.energy);
-        orderedAnchors = withEnergy.map(s => s.unit);
+        jittered.sort((a, b) => b.sortEnergy - a.sortEnergy);
+        orderedAnchors = jittered.map(s => s.unit);
       } else if (energyArc === 'buildUp') {
-        withEnergy.sort((a, b) => a.energy - b.energy);
-        orderedAnchors = withEnergy.map(s => s.unit);
+        jittered.sort((a, b) => a.sortEnergy - b.sortEnergy);
+        orderedAnchors = jittered.map(s => s.unit);
       } else {
         // Bell-curve Energy Arc: gentle start -> peak in middle -> calm cool-down
-        withEnergy.sort((a, b) => a.energy - b.energy);
+        jittered.sort((a, b) => a.sortEnergy - b.sortEnergy);
         const front: SmartShuffleUnit[] = [];
         const back: SmartShuffleUnit[] = [];
-        for (let i = 0; i < withEnergy.length; i++) {
-          if (i % 2 === 0) front.push(withEnergy[i].unit);
-          else back.push(withEnergy[i].unit);
+        for (let i = 0; i < jittered.length; i++) {
+          if (i % 2 === 0) front.push(jittered[i].unit);
+          else back.push(jittered[i].unit);
         }
         orderedAnchors = [...front, ...back.reverse()];
       }

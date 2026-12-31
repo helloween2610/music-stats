@@ -24,13 +24,14 @@ import type {Playlist,PlaylistSnapshot} from '@/lib/playlists';
 import {matchesPlaylistMode} from '@/lib/playlist-mode';
 import {dayPickLabel,matchesBasePlaylistModeRules} from '@/lib/day-picks';
 import {currentPlaylistMood,PLAYLIST_MOOD_LABELS,playlistMatchesMood} from '@/lib/playlist-mood';
-import {chooseOverdueArtist,chooseSessionLength} from '@/lib/queue-replacement';
+import {chooseOverdueArtist,chooseSessionLength,confirmQueueReplacement,hasUnfinishedQueue,runQueueReplacement} from '@/lib/queue-replacement';
 import {listeningPlanSnapshot} from '@/lib/listening-plan';
 import {chooseListeningPlanGroup,shuffleListeningPlanSongs} from '@/lib/listening-plan-random';
 import {getLocalLibrary} from '@/lib/local-library';
 import {createPortal} from 'react-dom';
 import {useEffect,useRef,useState,useSyncExternalStore} from 'react';
-import {savedQueuesSnapshot,subscribeSavedQueues} from '@/lib/saved-queues';
+import {deleteSavedQueue,savedQueuesSnapshot,subscribeSavedQueues,toNativeQueueItems} from '@/lib/saved-queues';
+import {nativePlayerSnapshot} from '@/lib/native-player';
 import {albumFavoritesSnapshot} from '@/lib/album-favorites';
 import {isOldestFirst,isOneSongPerArtist,isRandomShuffle} from '@/lib/random-playback';
 import {isPlaylistFavorite,loadPlaylistSnapshot,filterHiddenPlaylistsForDisplay} from '@/lib/playlists';
@@ -133,6 +134,8 @@ export function RandomFavoritePlay({notify,navigation,sidebar=false}:{sidebar?:b
     seen.add(id);return true;
    }).map(track=>({persistentId:track.persistentId,title:track.title,artist:track.artist,album:track.album}));
    if(!tracks.length){notify('Chưa có bài khả dụng của '+artist+' trên máy.');return;}
+   const curState=nativePlayerSnapshot().state;
+   if(hasUnfinishedQueue(curState)&&!await confirmQueueReplacement(curState,{title:artist,mode:'Shuffle',trackCount:tracks.length}))return;
    const index=Math.floor(Math.random()*tracks.length);
    if(!await playSectionFromHereInNativeApp(tracks,index,'shuffle',undefined,true))throw Error('Chưa phát được nghệ sĩ.');
    notify('Đang phát '+artist+' · Shuffle');
@@ -175,6 +178,9 @@ export function RandomFavoritePlay({notify,navigation,sidebar=false}:{sidebar?:b
     const playlist=eligible.find(row=>row.id===selected.id);
     if(!playlist)return;
     const mode=isRandomShuffle(selected)?'shuffle':'play',oldestFirst=isOldestFirst(selected),oneSongPerArtist=isOneSongPerArtist(selected);
+    const modeLabel=oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':oldestFirst?'Lâu chưa nghe':mode==='shuffle'?'Shuffle':'Phát';
+    const curState=nativePlayerSnapshot().state;
+    if(hasUnfinishedQueue(curState)&&!await confirmQueueReplacement(curState,{title:playlist.name,mode:modeLabel,trackCount:playlist.items.length}))return;
     const excluded=dislikedPersistentIds(Object.values(snapshot.tracks));
     let played=false;
     if(oneSongPerArtist){
@@ -204,11 +210,18 @@ export function RandomFavoritePlay({notify,navigation,sidebar=false}:{sidebar?:b
     let playedItems=selected.items;
     if(selected.kind==='song'){
      playedItems=shuffleListeningPlanSongs(selected.items);
+     const plannedDur=playedItems.reduce((sum,it)=>sum+Math.max(0,Number(it.durationSeconds||0)),0);
+     const curState=nativePlayerSnapshot().state;
+     if(hasUnfinishedQueue(curState)&&!await confirmQueueReplacement(curState,{title:'Muốn nghe',mode:'Shuffle',trackCount:playedItems.length,durationSec:plannedDur||undefined}))return;
      const queue=playedItems.map(item=>({persistentId:item.applePid,storeId:item.storeId,catalogUrl:item.catalogUrl,title:item.title,artist:item.artist,album:item.album,duration:item.durationSeconds}));
      ok=await playSectionFromHereInNativeApp(queue,0,'shuffle',undefined,true);
     }else{
      const item=selected.items[0],collection={...item,kind:selected.kind} as RandomCollection;
      const mode=isRandomShuffle(collection)?'shuffle':'play',oldestFirst=isOldestFirst(collection),oneSongPerArtist=isOneSongPerArtist(collection);
+     const modeLabel=oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':oldestFirst?'Lâu chưa nghe':mode==='shuffle'?'Shuffle':'Phát';
+     const targetCount=selected.kind==='playlist'?snapshot.playlists.find(p=>p.id===item.id)?.items.length:undefined;
+     const curState=nativePlayerSnapshot().state;
+     if(hasUnfinishedQueue(curState)&&!await confirmQueueReplacement(curState,{title:item.title,mode:modeLabel,trackCount:targetCount}))return;
      if(selected.kind==='playlist'){
       if(oneSongPerArtist)ok=await playPlaylistOneSongPerArtistInNativeApp(item.id!,[...hidden]);
       else if(mode==='shuffle'&&!oldestFirst){
@@ -231,6 +244,8 @@ export function RandomFavoritePlay({notify,navigation,sidebar=false}:{sidebar?:b
     const minutes=length!;
     const plan=readSession(eligible,snapshot.tracks,minutes,t=>isDislikedSong(t,rules),p=>isRandomShuffle({kind:'playlist',id:p.id,title:p.name}),Math.random,p=>isOldestFirst({kind:'playlist',id:p.id,title:p.name}),p=>isOneSongPerArtist({kind:'playlist',id:p.id,title:p.name}));
     if(plan.seconds<minutes*60){notify(`Các playlist Read chỉ có ${Math.floor(plan.seconds/60)} phút khả dụng. Hãy chọn thời lượng ngắn hơn.`);return;}
+    const curState=nativePlayerSnapshot().state;
+    if(hasUnfinishedQueue(curState)&&!await confirmQueueReplacement(curState,{title:'Read',mode:'Phát',trackCount:plan.ids.length,durationSec:plan.seconds}))return;
     if(!await playReadSession(plan.ids))throw Error('Chưa phát được Read.');
     setDayPreview({group,snapshot,sources:plan.sources,length:minutes});
     notify(`Read · ${plan.ids.length} bài · 0.6→0.4x`);
@@ -247,6 +262,10 @@ export function RandomFavoritePlay({notify,navigation,sidebar=false}:{sidebar?:b
    const unique=[...new Map(candidates.map(row=>[randomCollectionKey(row),row])).values()];
    const selected=chooseRandomCollection(unique);if(!selected){notify(group==='day'?`Chưa có playlist hợp rule ${dayPickLabel()} (ít nhất 3 bài).`:group!=='favorites'?'Chưa có playlist có Work trong mô tả để phát.':'Chưa có album hoặc playlist yêu thích để phát.');return;}
    const mode=isRandomShuffle(selected)?'shuffle':'play',oldestFirst=isOldestFirst(selected),oneSongPerArtist=isOneSongPerArtist(selected);
+   const modeLabel=oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':oldestFirst?'Lâu chưa nghe':mode==='shuffle'?'Shuffle':'Phát';
+   const targetCount=group==='sleep'&&length?length:(selected.kind==='playlist'?snapshot.playlists.find(p=>p.id===selected.id)?.items.length:undefined);
+   const curState=nativePlayerSnapshot().state;
+   if(hasUnfinishedQueue(curState)&&!await confirmQueueReplacement(curState,{title:selected.title,mode:modeLabel,trackCount:targetCount,minutes:group==='work'?45:undefined}))return;
    const sessionMode=group==='sleep'||group==='work'?group:'';
    let ok=false;
    if(selected.kind==='playlist'){
@@ -275,8 +294,7 @@ export function RandomFavoritePlay({notify,navigation,sidebar=false}:{sidebar?:b
  const openErasJourney=async(playNow:boolean)=>{
   close();
   if(!playNow){
-   if(navigation.screen==='insights'){navigation.set(()=>({focusEraId:''}));return;}
-   navigation.go('insights',null,{focusEraId:''});
+   navigation.go('insights','eras',{focusEraId:''});
    return;
   }
   if(pending.current||randomPlayPending)return;
@@ -297,7 +315,10 @@ export function RandomFavoritePlay({notify,navigation,sidebar=false}:{sidebar?:b
    });
    const queue=buildShuffledJourneyPlaybackQueue(preview.orderedQueue,60,Date.now());
    if(!queue.length)throw Error('Không có bài khả dụng cho Hành trình Eras.');
-   const totalMins=Math.max(1,Math.round(queue.reduce((s,t)=>s+(Number(t.duration)||0),0)/60));
+   const totalSec=queue.reduce((s,t)=>s+(Number(t.duration)||0),0);
+   const totalMins=Math.max(1,Math.round(totalSec/60));
+   const curState=nativePlayerSnapshot().state;
+   if(hasUnfinishedQueue(curState)&&!await confirmQueueReplacement(curState,{title:'Hành trình Eras',mode:'Phát',trackCount:queue.length,durationSec:totalSec||undefined}))return;
    const resolved=await catalogQueueItems(queue);
    const ok=await playSectionFromHereInNativeApp(resolved,0,'play',eraJourneyBonusIntent(resolved),true,undefined,false,undefined,'Hành trình Eras · 1h');
    if(!ok)throw Error('Chưa phát được Hành trình Eras.');
@@ -324,7 +345,18 @@ export function RandomFavoritePlay({notify,navigation,sidebar=false}:{sidebar?:b
           {group==='sleep'?<span aria-label="3 hoặc 5 bài">3/5♪</span>:'≤45 phút'}
         </small>}
       </PlayMenuItem>)}
-    {savedQueueCount>1&&<PlayMenuItem sidebar={sidebar} current={false} browse={()=>browse('later')} play={()=>browse('later')}>
+    {savedQueueCount>1&&<PlayMenuItem sidebar={sidebar} current={false} browse={()=>browse('later')} play={()=>{
+      const sq=savedQueues[0];if(!sq)return;
+      setMenu(null);
+      const totalSec=sq.items.reduce((sum,it)=>sum+Math.max(0,Number(it.duration||0)),0);
+      void runQueueReplacement(nativePlayerSnapshot().state,()=>{
+        const items=toNativeQueueItems(sq);
+        void playSectionFromHereInNativeApp(items,0,'play',undefined,false,undefined,false,undefined,sq.title).then(ok=>{
+          if(ok)deleteSavedQueue(sq.id);
+          notify(ok?`Đang phát lại queue cũ (${items.length} bài).`:'Phát lại queue chỉ hỗ trợ trên ứng dụng Mac / iPhone.');
+        });
+      },{title:sq.title||'Queue cũ',trackCount:sq.items.length,durationSec:totalSec||undefined});
+    }}>
       {icon('savedQueue')}<strong>Queue ({savedQueueCount})</strong>
     </PlayMenuItem>}
     {!sidebar&&<div role="separator" className="random-play-divider"/>}

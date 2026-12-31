@@ -207,29 +207,36 @@ export function fetchJson(path: string, cacheOnly = false, showSavedWhileLocal =
     CACHE.set(path, e);
     localRead.then((data) => {
       if (CACHE.get(path) !== e) return;
-      if (!data || !validResponse(path, data)) throw new Error('Invalid local response');
+      if (data == null) throw new Error('local_not_found');
+      if (!validResponse(path, data)) throw new Error('Invalid local response');
       e.st = 'ok'; e.dataAt = Date.now(); e.at = e.dataAt;
       e.data = persistentStore.set(path, data, e.dataAt, e.generation, IOS_APP);
       pruneCompletedMetadataGeneration(path,data);
       if (NATIVE_REFRESH_AFTER_SETTLE.delete(path)) e.at = 0;
       notify(path);
-    }).catch(() => {
+    }).catch((err) => {
       if (CACHE.get(path) !== e) return;
       NATIVE_REFRESH_AFTER_SETTLE.delete(path);
-      // Local SQLite failed: only now may the persisted copy become the
-      // visible fallback (or remain underneath an online server retry).
+      // Local SQLite is authoritative once the mirror is ready: never fall back
+      // to Cloudflare D1 on missing records (e.g. non-library artists from Apple Search)
+      // or transient local errors. Only allow server fallback during initial fresh-install
+      // bootstrap before the SQLite mirror finishes restoring.
       if (e.data == null && valid) {
         e.data = valid.data;
         e.dataAt = valid.at;
         e.generation = valid.generation;
       }
-      // A SQLite pagination key only makes sense against the local mirror.
       const localMetadataPage = metadata && new URLSearchParams(path.split('?')[1]).get('generation')?.startsWith('local-');
-      if (!offline && (typeof navigator === 'undefined' || navigator.onLine !== false) && !localMetadataPage && !(cacheOnly && valid)) {
+      const mirrorNotReady = err instanceof Error && err.message === 'native mirror is not ready';
+      if (mirrorNotReady && !offline && (typeof navigator === 'undefined' || navigator.onLine !== false) && !localMetadataPage && !(cacheOnly && valid)) {
         requestServerPage(e, persistentStore);
         return;
       }
-      e.st = e.data != null ? 'ok' : 'err'; e.code = 'local_read_failed'; e.at = Date.now();
+      const notFound = err instanceof Error && err.message === 'local_not_found';
+      e.st = e.data != null ? 'ok' : 'err';
+      e.code = e.data != null ? '' : (notFound ? 'not_found' : 'local_read_failed');
+      if (e.st === 'err' && notFound) e.status = 404;
+      e.at = Date.now();
       notify(path);
     });
     return e;
@@ -428,7 +435,12 @@ export async function getFresh(path: string) {
     try {
       const data = await localRead;
       if (data != null) return data;
-    } catch { /* Fall back to the server when connected. */ }
+      throw new Error('local_not_found');
+    } catch (err) {
+      if (!(err instanceof Error && err.message === 'native mirror is not ready')) {
+        throw err;
+      }
+    }
   }
   return getRemoteFresh(path);
 }

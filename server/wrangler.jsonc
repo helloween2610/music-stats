@@ -15,12 +15,8 @@
     }
   ],
   // Period/native maintenance runs at selected Vietnam hours. Last.fm is disabled.
-  // Release calendar scan starts daily at 07:30 Vietnam time (00:30 UTC).
-  "triggers": { "crons": ["0 * * * *", "30 0 * * *"] },
-  "queues": {
-    "producers": [{ "binding": "LIBRARY_QUEUE", "queue": "music-library-sync" }],
-    "consumers": [{ "queue": "music-library-sync", "max_batch_size": 1, "max_concurrency": 1, "max_retries": 2 }]
-  },
+  // Release calendar scan starts daily at 07:30 VN (00:30 UTC) and continues in bounded Cron chunks 08:00–10:55 VN.
+  "triggers": { "crons": ["0 * * * *", "30 0 * * *", "*/5 1-3 * * *"] },
   "vars": {
     "LIBRARY_SHARE_ID": "0a9xtCI_k4p8xE7X80C7T4bYg",
     "LASTFM_USER": "hainguyen2610",

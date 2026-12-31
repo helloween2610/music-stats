@@ -32,6 +32,7 @@ export function SavedQueuesSection() {
 
   const resumeQueue = async (sq: SavedQueueSnapshot) => {
     if (busyId) return;
+    const totalSec = sq.items.reduce((sum, it) => sum + Math.max(0, Number(it.duration || 0)), 0);
     await runQueueReplacement(nativePlayerSnapshot().state, () => {
       setBusyId(sq.id);
       void playSectionFromHereInNativeApp(
@@ -44,7 +45,16 @@ export function SavedQueuesSection() {
         false,
         undefined,
         sq.title,
-      ).finally(() => setBusyId(null));
+      ).then(ok => {
+        if (ok) deleteSavedQueue(sq.id);
+      }).finally(() => setBusyId(null));
+    }, {
+      title: sq.title || 'Queue cũ',
+      trackCount: sq.items.length,
+      durationSec: totalSec || undefined,
+      previewTracks: sq.items.length > 1
+        ? sq.items.slice(0, 5).map(it => ({ title: it.title, artist: it.artist }))
+        : undefined,
     });
   };
 

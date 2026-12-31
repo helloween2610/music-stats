@@ -224,6 +224,16 @@ export async function artistHistory(env: Env, asOf: string, months: number, top:
 
 /** Chi tiết nghệ sĩ. */
 export async function artistDetail(env: Env, artist: string, asOf: string) {
+  // Cheap indexed existence check before running heavy all-time/rank memos:
+  // prevents non-library artists (e.g. from Apple Search) from burning ~400K-1M D1 rows only to 404.
+  const exists = await env.DB.prepare(
+    `SELECT 1 FROM tracks WHERE album_artist = ?1
+     UNION ALL
+     SELECT 1 FROM tracks WHERE album_artist IS NULL AND artist = ?1
+     LIMIT 1`,
+  ).bind(artist).first();
+  if (!exists) return null;
+
   const monday = mondayOf(asOf);
   const monthFrom = asOf.slice(0, 8) + "01";
   const [ranks, week, month, totals, songs] = await Promise.all([

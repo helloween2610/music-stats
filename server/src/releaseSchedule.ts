@@ -103,6 +103,11 @@ export async function scanReleaseCalendar(env:Env,maxPages=9){
   return scanReleasePages(eligible,discoveryStore(env.DB),maxPages,Date.now(),fetch,upcoming,settings.recentDays);
 }
 
+export async function hasPendingReleaseScan(env:Env){
+  const saved=await discoveryStore(env.DB).get(RELEASE_SCAN_STATE_KEY);
+  return Boolean(validState(saved) && (saved.cursor!==null || saved.failed.length>0));
+}
+
 export async function beginReleaseCalendarScan(env:Env){
   // The first provider page writes the eligible artist count. Keep zero during
   // the short enqueue gap so the read endpoint can use its own 143-artist count.

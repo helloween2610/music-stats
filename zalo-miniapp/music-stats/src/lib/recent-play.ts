@@ -30,6 +30,34 @@ export function songPlayedWithinRecentThreshold(song: any, now = Date.now()) {
   );
 }
 
+export type ArtworkBlurTier = 'clear' | 'mild' | 'medium' | 'faded';
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const CLEAR_MAX_MS = 72 * HOUR_MS;
+const MILD_MAX_MS = 90 * DAY_MS;
+const MEDIUM_MAX_MS = 365 * DAY_MS;
+
+export function artworkBlurTierFromValue(value: unknown, now = Date.now()): ArtworkBlurTier {
+  const numeric = typeof value === 'number' ? value : /^\d+$/.test(String(value ?? '')) ? Number(value) : NaN;
+  const parsedSeconds = lastPlayedSeconds(value as any);
+  const playedAt = numeric > 1e12 ? numeric : Number.isFinite(parsedSeconds) ? parsedSeconds * 1000 : toMs(value);
+  if (!Number.isFinite(playedAt) || playedAt <= 0) return 'faded';
+  const age = now - playedAt;
+  if (age < 0) return 'clear';
+  if (age < CLEAR_MAX_MS) return 'clear';
+  if (age < MILD_MAX_MS) return 'mild';
+  if (age < MEDIUM_MAX_MS) return 'medium';
+  return 'faded';
+}
+
+export function songArtworkBlurTier(song: any, now = Date.now()): ArtworkBlurTier {
+  return artworkBlurTierFromValue(
+    song?.last_played ?? song?.lastPlayedAt ?? song?.lastPlayed,
+    now,
+  );
+}
+
 /**
  * Artwork can use a fixed product window without changing the configurable LP
  * colour bands. The boundary is inclusive: a play exactly at the window is

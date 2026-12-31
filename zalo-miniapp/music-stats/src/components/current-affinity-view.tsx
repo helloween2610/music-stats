@@ -5,8 +5,12 @@ import {
   type AffinityRawPlay,
   type AffinityTrackItem,
 } from '../../../../shared/current-affinity';
+import {
+  type AllTimeAffinityItem,
+} from '../../../../shared/alltime-affinity';
 import { IOS_APP, MAC_APP } from '@/config';
 import { getFresh, getSavedData } from '@/lib/api';
+import { readLocalStatsPath } from '@/lib/local-stats-read';
 import { ini, vn, vnToday } from '@/lib/fmt';
 import { playSectionFromHereInNativeApp, type NativeQueueItem } from '@/lib/ios-bridge';
 import { getLocalLibrary } from '@/lib/local-library';
@@ -39,8 +43,7 @@ export function CurrentAffinityView({
   compact?: boolean;
 }) {
   const today = vnToday();
-  const [selectedDate, setSelectedDate] = useState<string>(today);
-  const effectiveDate = compact ? today : selectedDate;
+  const effectiveDate = today;
   const [excludeCompanion, setExcludeCompanion] = useState(false);
   const [explainItem, setExplainItem] = useState<AffinityTrackItem | null>(null);
   const [formulaHelpOpen, setFormulaHelpOpen] = useState(false);
@@ -80,6 +83,26 @@ export function CurrentAffinityView({
     const apiPath = `/insights/affinity?asOf=${encodeURIComponent(effectiveDate)}&v=2`;
 
     const load = async () => {
+      // On Mac/iPhone native with SQLite mirror ready, read locally in 1 single query (0 server calls).
+      const localPromise = readLocalStatsPath(apiPath);
+      if (localPromise) {
+        try {
+          const res = await localPromise;
+          if (cancelled) return;
+          if (Array.isArray(res?.rows)) {
+            if (typeof res?.earliestDataDate === 'string' && res.earliestDataDate) {
+              setEarliestDataDate(res.earliestDataDate);
+            }
+            setRawRows(res.rows);
+            setUsedCache(false);
+            setLoading(false);
+            return;
+          }
+        } catch {
+          if (cancelled) return;
+        }
+      }
+
       let hydratedFromCache = false;
       const cached = await getSavedData(apiPath).catch(() => null);
       if (cancelled) return;
@@ -149,6 +172,7 @@ export function CurrentAffinityView({
           startReason: row?.start_reason != null ? String(row.start_reason) : null,
           sourcePosition: row?.source_position != null ? Number(row.source_position) : null,
           source: row?.source != null ? String(row.source) : null,
+          listeningContext: row?.listening_context != null ? String(row.listening_context) : 'normal',
           rankWeight:
             row?.rank_weight != null
               ? Number(row.rank_weight)
@@ -325,6 +349,17 @@ export function CurrentAffinityView({
           <div className="affinity-modal-score-box">
             <strong>{fmtScore(explainItem.displayScore)}</strong>
             <span className="t3">/100</span>
+            {explainItem.scoreDelta != null && explainItem.scoreDelta !== 0 && (
+              <span
+                className={
+                  'affinity-comp-delta is-hero ' +
+                  (explainItem.scoreDelta > 0 ? 'is-up' : 'is-down')
+                }
+              >
+                {explainItem.scoreDelta > 0 ? '+' : '−'}
+                {fmtScore(Math.abs(explainItem.scoreDelta))}
+              </span>
+            )}
             {explainItem.isEstimated && (
               <span className="insights-flag-badge">Ước tính · {explainItem.usedWeight}/100</span>
             )}
@@ -340,6 +375,21 @@ export function CurrentAffinityView({
         <div className="affinity-comp-list">
           {explainItem.components.map(comp => {
             const pct = comp.available && comp.value != null ? Math.round(comp.value * 100) : 0;
+            const exactPct = comp.available && comp.weight > 0
+              ? Math.max(0, Math.min(100, (comp.contribution / comp.weight) * 100))
+              : 0;
+            const delta = comp.available && comp.contributionDelta != null && comp.contributionDelta !== 0
+              ? comp.contributionDelta
+              : 0;
+            const prevContribution = comp.available
+              ? Math.max(0, Math.min(comp.weight, comp.contribution - delta))
+              : 0;
+            const prevPct = comp.available && comp.weight > 0
+              ? Math.max(0, Math.min(100, (prevContribution / comp.weight) * 100))
+              : 0;
+            const basePct = delta > 0 ? prevPct : exactPct;
+            const deltaLeft = delta > 0 ? prevPct : exactPct;
+            const deltaWidth = Math.abs(exactPct - prevPct);
             return (
               <div key={comp.key} className={'affinity-comp-row' + (comp.available ? '' : ' is-missing')}>
                 <div className="affinity-comp-head">
@@ -347,19 +397,31 @@ export function CurrentAffinityView({
                     <strong>{comp.label}</strong>
                     <span className="t3 num"> ({comp.weight})</span>
                   </span>
-                  <span className="num">
+                  <span className="num affinity-comp-val">
                     {comp.available ? (
                       <>
                         <b>+{fmtScore(comp.contribution)}</b>
                         <span className="t3"> ({pct}%)</span>
+                        {delta !== 0 && (
+                          <span className={'affinity-comp-delta ' + (delta > 0 ? 'is-up' : 'is-down')}>
+                            {delta > 0 ? '+' : '−'}
+                            {fmtScore(Math.abs(delta))}
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="t3">Không tính</span>
                     )}
                   </span>
                 </div>
-                <div className="affinity-comp-bar">
-                  <div className="affinity-comp-fill" style={{ width: `${comp.available ? pct : 0}%` }} />
+                <div className={'affinity-comp-bar' + (delta !== 0 && deltaWidth > 0 ? ' has-delta' : '')}>
+                  <div className="affinity-comp-fill" style={{ width: `${basePct}%` }} />
+                  {delta !== 0 && deltaWidth > 0 && (
+                    <div
+                      className={'affinity-comp-delta-seg ' + (delta > 0 ? 'is-up' : 'is-down')}
+                      style={{ left: `${deltaLeft}%`, width: `${deltaWidth}%` }}
+                    />
+                  )}
                 </div>
                 <div className="affinity-comp-detail t3">{comp.detail}</div>
               </div>
@@ -394,10 +456,8 @@ export function CurrentAffinityView({
     );
   }
 
-  // Full Insights › Yêu thích view (always ranked)
+  // Full Insights › Yêu thích view (always latest 15 days)
   const activeList = visibleRanked;
-  const playableActive = activeList.slice(0, 30).filter(it => it.playable);
-  const canNext = effectiveDate < today;
 
   const formulaHelpModal = formulaHelpOpen && typeof document !== 'undefined' && createPortal(
     <div
@@ -426,12 +486,12 @@ export function CurrentAffinityView({
         </div>
         <div className="lifecycle-legend-list">
           {[
-            { label: 'Chủ động', weight: '30đ', color: '#86cfe0', desc: 'Tỷ lệ lượt bạn tự bấm Phát / chọn bài so với tự phát nối tiếp (đạt tối đa từ ~50% chủ động trở lên).' },
-            { label: 'Tần suất', weight: '20đ', color: '#f2d88f', desc: 'Số lượt nghe trong 15 ngày theo thang log so với bài nghe nhiều nhất kỳ (tối thiểu 8 lượt).' },
-            { label: 'Số ngày nghe', weight: '15đ', color: '#9fd0a8', desc: 'Số ngày khác nhau có nghe bài — đạt điểm tối đa từ 8 ngày trở lên (ưu tiên nghe đều hơn nghe dồn).' },
-            { label: 'Nghe lặp', weight: '15đ', color: '#f2b880', desc: 'Tỷ lệ bật lại cùng một bài nhiều lần trong cùng một ngày (đạt tối đa từ 50% lượt lặp trở lên).' },
-            { label: 'Gần đây', weight: '10đ', color: '#c4b5fd', desc: 'Mới nghe hôm nay được điểm tối đa, càng nhiều ngày chưa nghe điểm càng giảm.' },
-            { label: 'Xu hướng', weight: '10đ', color: '#6ee7a8', desc: 'So 15 ngày này với 15 ngày trước: bài mới nổi hoặc đang tăng mạnh sẽ đạt điểm cao.' },
+            { label: 'Chủ động', weight: '40đ', color: '#86cfe0', desc: 'Kết hợp số lượt chủ động (40%, tối đa 6 lượt), tỷ lệ chủ động (30%, tối đa 60%) và số ngày chủ động quay lại (30%, tối đa 4 ngày), bán rã 7 ngày. Era Journey tính 0.3x; thiếu tín hiệu trộn mức trung tính 0.35.' },
+            { label: 'Tần suất', weight: '20đ', color: '#f2d88f', desc: 'Ngưỡng cố định (độc lập giữa các bài): 75% lượt nghe quy đổi (tối đa 12) + 25% thời lượng (tối đa 90 phút), mỗi lượt bán rã nhẹ 14 ngày. Read tính 0.5x, Sleep tính 0.2x.' },
+            { label: 'Đều đặn', weight: '10đ', color: '#9fd0a8', desc: 'Số ngày khác nhau có nghe bài ngoài Sleep trong 15 ngày — đạt tối đa từ 8 ngày trở lên.' },
+            { label: 'Liên tiếp', weight: '10đ', color: '#f2b880', desc: 'Chuỗi ngày nghe liên tiếp (ngoài Sleep) từ 2 ngày trở lên kết thúc trong W15, chuẩn hóa cố định tối đa 7 ngày và bán rã 7 ngày khi ngừng chuỗi.' },
+            { label: 'Gần đây', weight: '10đ', color: '#c4b5fd', desc: 'Tính từ lần nghe ngoài Sleep gần nhất — hôm nay đạt tối đa, càng nhiều ngày chưa nghe càng giảm (bán rã 5 ngày).' },
+            { label: 'Xu hướng', weight: '10đ', color: '#6ee7a8', desc: 'Momentum Trend: 60% (W15 vs P15) + 40% (5 ngày cuối vs 5 ngày trước đó, sàn mẫu 6 lượt) và bán rã 7 ngày.' },
           ].map(item => (
             <div key={item.label} className="lifecycle-legend-row">
               <span
@@ -458,69 +518,15 @@ export function CurrentAffinityView({
   return (
     <div className="insights-embedded affinity-full">
       <div className="day-replay-toolbar">
-        <div className="day-replay-date-nav">
-          <button
-            type="button"
-            className="day-replay-nav-btn"
-            aria-label="Ngày trước"
-            onClick={() => setSelectedDate(d => shiftDateYmd(d, -1))}
-          >
-            ‹
-          </button>
-          <label className="day-replay-date-wrap">
-            <svg className="day-replay-date-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="5" width="18" height="16" rx="2" />
-              <path d="M16 3v4M8 3v4M3 10h18" />
-            </svg>
-            <span className="day-replay-date-text num">{fmtShortDm(result.windowStart)}–{fmtShortDm(result.windowEnd)}</span>
-            <input
-              type="date"
-              className="day-replay-date-input num"
-              value={effectiveDate}
-              max={today}
-              aria-label="Chọn ngày đánh giá Yêu thích hiện tại"
-              onChange={e => e.target.value && setSelectedDate(e.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            className="day-replay-nav-btn"
-            aria-label="Ngày sau"
-            disabled={!canNext}
-            onClick={() => setSelectedDate(d => (d < today ? shiftDateYmd(d, 1) : today))}
-          >
-            ›
-          </button>
+        <div className="affinity-scope-note t3 num" style={{ margin: 0 }}>
+          {AFFINITY_WINDOW_DAYS} ngày gần nhất ({fmtShortDm(result.windowStart)}–{fmtShortDm(result.windowEnd)}) ·{' '}
+          {vn(result.totalPlaysW30)} lượt · Chủ động {Math.round(result.intentCoverageW30 * 100)}%
+          {!result.hasFullW30 && ` · Chưa đủ ${AFFINITY_WINDOW_DAYS} ngày`}
         </div>
-
         <div className="otd-toolbar-right affinity-toolbar-actions">
-          {effectiveDate !== today && (
-            <button type="button" className="insights-action-btn" onClick={() => setSelectedDate(today)}>
-              Hôm nay
-            </button>
-          )}
-          {result.companionCount > 0 && (
-            <button
-              type="button"
-              className={'insights-action-btn' + (excludeCompanion ? ' is-primary' : '')}
-              aria-pressed={excludeCompanion}
-              onClick={() => setExcludeCompanion(v => !v)}
-            >
-              {excludeCompanion ? 'Đã ẩn nghe kèm' : 'Bỏ nghe kèm'}
-            </button>
-          )}
           <button
             type="button"
-            className="insights-action-btn is-primary"
-            disabled={playBusy || playableActive.length === 0}
-            onClick={() => void playTopList(activeList, 'Yêu thích hiện tại')}
-          >
-            ▶ {playBusy ? 'Đang phát…' : `Phát (${vn(playableActive.length)})`}
-          </button>
-          <button
-            type="button"
-            className="lifecycle-radar-help-btn"
-            style={{ position: 'static' }}
+            className="lifecycle-radar-help-btn is-inline"
             aria-label="Cách tính điểm Yêu thích hiện tại"
             title="Cách tính điểm Yêu thích hiện tại"
             onClick={() => setFormulaHelpOpen(true)}
@@ -529,12 +535,6 @@ export function CurrentAffinityView({
           </button>
           {usedCache && <span className="insights-cache-pill">Bản lưu</span>}
         </div>
-      </div>
-
-      <div className="affinity-scope-note t3 num">
-        Cửa sổ {AFFINITY_WINDOW_DAYS} ngày ({fmtShortDm(result.windowStart)}–{fmtShortDm(result.windowEnd)}) ·{' '}
-        {vn(result.totalPlaysW30)} lượt · Độ phủ chủ động {Math.round(result.intentCoverageW30 * 100)}%
-        {!result.hasFullW30 && ` · Chưa đủ ${AFFINITY_WINDOW_DAYS} ngày dữ liệu (chỉ quan sát)`}
       </div>
 
       {loading ? (
@@ -555,6 +555,458 @@ export function CurrentAffinityView({
       ) : (
         <div className="card song-list affinity-list">
           {activeList.map((it, idx) => renderAffinityRow(it, idx, true))}
+        </div>
+      )}
+
+      {explainModal}
+      {formulaHelpModal}
+    </div>
+  );
+}
+
+const allTimeAffinityMemCache = new Map<string, AllTimeAffinityItem[]>();
+
+export function AllTimeAffinityPanel({
+  vm,
+  c,
+  asOf,
+  helpOpen = false,
+  onCloseHelp,
+}: {
+  vm: VM;
+  c: Ctx;
+  asOf?: string;
+  helpOpen?: boolean;
+  onCloseHelp?: () => void;
+}) {
+  const today = vnToday();
+  const effectiveAsOf = asOf && /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? asOf : today;
+  const apiPath = `/insights/affinity-alltime?asOf=${encodeURIComponent(effectiveAsOf)}&v=7`;
+  const [items, setItems] = useState<AllTimeAffinityItem[]>(
+    () => allTimeAffinityMemCache.get(apiPath) || [],
+  );
+  const [loading, setLoading] = useState(() => !allTimeAffinityMemCache.has(apiPath));
+  const [error, setError] = useState<string | null>(null);
+  const [usedCache, setUsedCache] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [explainItem, setExplainItem] = useState<AllTimeAffinityItem | null>(null);
+  const [rankChangesOpen, setRankChangesOpen] = useState(false);
+
+  const library = useMemo(() => {
+    if (vm?.nowPlayingLibrary?.length) return vm.nowPlayingLibrary;
+    if (vm?.playlistLibrary?.length) return vm.playlistLibrary;
+    return getLocalLibrary();
+  }, [vm?.nowPlayingLibrary, vm?.playlistLibrary]);
+
+  const trackById = useMemo(() => {
+    const byId = new Map<string, any>();
+    for (const row of library) {
+      const id = String(row?.id || row?.tid || row?.track_id || '').trim();
+      if (id) byId.set(id, row);
+    }
+    return byId;
+  }, [library]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    setUsedCache(false);
+    const isClosedPast = effectiveAsOf < `${today.slice(0, 7)}-01`;
+    const memHit = allTimeAffinityMemCache.get(apiPath);
+    if (memHit && memHit.length > 0) {
+      setItems(memHit);
+      setLoading(false);
+      if (isClosedPast) return;
+    }
+    const load = async () => {
+      const localPromise = readLocalStatsPath(apiPath);
+      if (localPromise) {
+        try {
+          const res = await localPromise;
+          if (cancelled) return;
+          if (Array.isArray(res?.items)) {
+            const list = res.items.slice(0, 50);
+            allTimeAffinityMemCache.set(apiPath, list);
+            setItems(list);
+            setUsedCache(false);
+            setLoading(false);
+            return;
+          }
+        } catch {
+          if (cancelled) return;
+        }
+      }
+      let hydrated = !!(memHit && memHit.length > 0);
+      if (!hydrated) {
+        const cached = await getSavedData(apiPath).catch(() => null);
+        if (cancelled) return;
+        if (Array.isArray(cached?.items) && cached.items.length > 0) {
+          const list = cached.items.slice(0, 50);
+          allTimeAffinityMemCache.set(apiPath, list);
+          setItems(list);
+          setLoading(false);
+          hydrated = true;
+          if (isClosedPast) return;
+        }
+      }
+      try {
+        const res = await getFresh(apiPath);
+        if (cancelled) return;
+        const list = Array.isArray(res?.items) ? res.items.slice(0, 50) : [];
+        allTimeAffinityMemCache.set(apiPath, list);
+        setItems(list);
+        setUsedCache(false);
+        setLoading(false);
+      } catch {
+        if (cancelled) return;
+        if (hydrated) {
+          setUsedCache(true);
+        } else {
+          setItems([]);
+          setError('Chưa tải được dữ liệu Yêu thích All-time.');
+        }
+        setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [apiPath, effectiveAsOf, today, reloadTick]);
+
+  const visibleItems = useMemo(() => items.slice(0, 50), [items]);
+  const climbedItems = useMemo(
+    () =>
+      visibleItems
+        .map((it, idx) => ({
+          it,
+          curRank: idx + 1,
+          hasPrevRank: Object.prototype.hasOwnProperty.call(it, 'prevRank'),
+          prevRank: it.prevRank ?? null,
+        }))
+        .filter(({ curRank, hasPrevRank, prevRank }) => hasPrevRank && (prevRank == null || prevRank > curRank)),
+    [visibleItems],
+  );
+
+  const explainModal = explainItem && typeof document !== 'undefined' && createPortal(
+    <div
+      className="affinity-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Giải thích điểm All-time ${explainItem.title}`}
+      onClick={() => setExplainItem(null)}
+    >
+      <div className="affinity-modal-card" onClick={e => e.stopPropagation()}>
+        <div className="affinity-modal-head">
+          <div className="affinity-modal-title">
+            <strong>{explainItem.title}</strong>
+            <span className="t3">{explainItem.artist}</span>
+          </div>
+          <button
+            type="button"
+            className="affinity-modal-close"
+            aria-label="Đóng"
+            onClick={() => setExplainItem(null)}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="affinity-modal-hero num">
+          <div className="affinity-modal-score-box">
+            <strong>{fmtScore(explainItem.displayScore)}</strong>
+            <span className="t3">/100</span>
+            {explainItem.scoreDelta != null && explainItem.scoreDelta !== 0 && (
+              <span
+                className={
+                  'affinity-comp-delta is-hero ' +
+                  (explainItem.scoreDelta > 0 ? 'is-up' : 'is-down')
+                }
+              >
+                {explainItem.scoreDelta > 0 ? '+' : '−'}
+                {fmtScore(Math.abs(explainItem.scoreDelta))}
+              </span>
+            )}
+            <span className="insights-flag-badge">All-time</span>
+          </div>
+          <div className="affinity-modal-facts t3">
+            <span>Lượt thực: <b>{vn(Math.round(explainItem.effectivePlays * 10) / 10)}x</b></span>
+            <span>· <b>{explainItem.activeMonths}</b> tháng</span>
+            {explainItem.activeEraCount > 0 && <span>· <b>{explainItem.activeEraCount}</b> kỷ nguyên</span>}
+            {explainItem.isCompanion && <span>· Nghe kèm ({explainItem.rankWeight}x)</span>}
+          </div>
+        </div>
+
+        <div className="affinity-comp-list">
+          {explainItem.components.map(comp => {
+            const pct = Math.round(comp.value * 100);
+            const exactPct = comp.weight > 0
+              ? Math.max(0, Math.min(100, (comp.contribution / comp.weight) * 100))
+              : 0;
+            const delta = comp.contributionDelta != null && comp.contributionDelta !== 0
+              ? comp.contributionDelta
+              : 0;
+            const prevContribution = Math.max(0, Math.min(comp.weight, comp.contribution - delta));
+            const prevPct = comp.weight > 0
+              ? Math.max(0, Math.min(100, (prevContribution / comp.weight) * 100))
+              : 0;
+            const basePct = delta > 0 ? prevPct : exactPct;
+            const deltaLeft = delta > 0 ? prevPct : exactPct;
+            const deltaWidth = Math.abs(exactPct - prevPct);
+            return (
+              <div key={comp.key} className="affinity-comp-row">
+                <div className="affinity-comp-head">
+                  <span>
+                    <strong>{comp.label}</strong>
+                    <span className="t3 num"> ({comp.weight})</span>
+                  </span>
+                  <span className="num affinity-comp-val">
+                    <b>+{fmtScore(comp.contribution)}</b>
+                    <span className="t3"> ({pct}%)</span>
+                    {delta !== 0 && (
+                      <span className={'affinity-comp-delta ' + (delta > 0 ? 'is-up' : 'is-down')}>
+                        {delta > 0 ? '+' : '−'}
+                        {fmtScore(Math.abs(delta))}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className={'affinity-comp-bar' + (delta !== 0 && deltaWidth > 0 ? ' has-delta' : '')}>
+                  <div className="affinity-comp-fill" style={{ width: `${basePct}%` }} />
+                  {delta !== 0 && deltaWidth > 0 && (
+                    <div
+                      className={'affinity-comp-delta-seg ' + (delta > 0 ? 'is-up' : 'is-down')}
+                      style={{ left: `${deltaLeft}%`, width: `${deltaWidth}%` }}
+                    />
+                  )}
+                </div>
+                <div className="affinity-comp-detail t3">{comp.detail}</div>
+              </div>
+            );
+          })}
+        </div>
+
+        <p className="affinity-modal-foot t3">
+          Thang điểm tham khảo độc lập, không làm thay đổi hạng Level All-time chính thức hay lịch sử rank snapshots.
+        </p>
+      </div>
+    </div>,
+    document.body,
+  );
+
+  const formulaHelpModal = helpOpen && typeof document !== 'undefined' && createPortal(
+    <div
+      className="emotion-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Cách tính điểm Yêu thích All-time"
+      onClick={() => onCloseHelp?.()}
+    >
+      <div className="emotion-modal lifecycle-legend-modal" onClick={e => e.stopPropagation()}>
+        <div className="emotion-modal-head">
+          <div>
+            <strong>Cách tính Yêu thích All-time (0–100)</strong>
+            <div className="emotion-modal-sub">
+              Top 50 bài gắn bó bền bỉ nhất toàn thời gian · So sánh với chốt tháng trước
+            </div>
+          </div>
+          <button
+            type="button"
+            className="emotion-modal-close"
+            aria-label="Đóng"
+            onClick={() => onCloseHelp?.()}
+          >
+            ✕
+          </button>
+        </div>
+        <div className="lifecycle-legend-list">
+          {[
+            { label: 'Tích lũy', weight: '30đ', color: '#f2d88f', desc: 'Lượt nghe thực & giờ nghe (độc lập Bonus/Inactivity, có khấu trừ Read 50% / Sleep 20%), mốc cố định 150 lượt / 15 giờ.' },
+            { label: 'Độ bền', weight: '25đ', color: '#9fd0a8', desc: 'Số tháng khác nhau có nghe theo đường cong tiến bộ lên tới 60 tháng (có quy đổi nhẹ cho mốc nền trước 2025).' },
+            { label: 'Độ đỉnh', weight: '10đ', color: '#c4b5fd', desc: 'Đỉnh bền vững từ 3 tháng cao nhất (50% / 30% / 20%, trần 60 lượt), tránh ưu tiên bài chỉ bùng 1 tháng.' },
+            { label: 'Gắn bó', weight: '10đ', color: '#f2b880', desc: 'Khoảng thời gian gắn bó tới 48 tháng (5đ) + số năm ≥3 tháng nghe (3đ) + quay lại sau ≥90 ngày hoặc chuỗi ≥12 tháng liên tiếp (2đ).' },
+            { label: 'Chủ động', weight: '10đ', color: '#f5a9b8', desc: 'Số lượt, số ngày và số tháng chủ động chọn nghe (tự bù trung tính khi thiếu dữ liệu nguồn phát giai đoạn cũ).' },
+            { label: 'Xuyên kỷ nguyên', weight: '10đ', color: '#a5b4fc', desc: 'Số kỷ nguyên đã xác nhận có ≥3 lượt trên ≥2 ngày (7đ) + Top 10 kỷ nguyên (2đ) + Bài tiêu biểu (1đ).' },
+            { label: 'Nhịp hiện tại', weight: '5đ', color: '#86cfe0', desc: 'Lượt nghe 90 ngày gần nhất và độ mới nghe (yêu cầu ≥3 lượt để đạt trọn độ mới), giữ vai trò phụ.' },
+          ].map(item => (
+            <div key={item.label} className="lifecycle-legend-row">
+              <span
+                className="lifecycle-legend-icon num"
+                style={{ color: item.color, fontSize: 10, fontWeight: 700, width: 32 }}
+              >
+                {item.weight}
+              </span>
+              <div className="lifecycle-legend-copy">
+                <strong style={{ color: item.color }}>{item.label}</strong>
+                <span>{item.desc}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="bpd-help-footnote">
+          Nhấn trực tiếp vào điểm số của từng bài để xem chi tiết điểm từng mục.
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+
+  return (
+    <div style={{ marginTop: 4 }}>
+      {usedCache && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', margin: '0 var(--screen-gutter) 4px' }}>
+          <span className="insights-cache-pill">Bản lưu</span>
+        </div>
+      )}
+
+      {visibleItems.length > 0 && (
+        <div className="lifecycle-changes-box" style={{ margin: '0 var(--screen-gutter) 8px' }}>
+          <button
+            type="button"
+            className="lifecycle-changes-toggle"
+            aria-expanded={rankChangesOpen}
+            onClick={() => setRankChangesOpen(v => !v)}
+          >
+            <span>Tăng hạng Top 50</span>
+            <span className="lifecycle-changes-badge num">{climbedItems.length}</span>
+            <span className="lifecycle-changes-chev" aria-hidden="true">{rankChangesOpen ? '▾' : '▸'}</span>
+          </button>
+          {rankChangesOpen && (
+            <div className="lifecycle-changes-list">
+              {climbedItems.length === 0 ? (
+                <div className="lifecycle-change-row t3" style={{ fontSize: 11.5 }}>
+                  Chưa có bài tăng hạng trong tháng này.
+                </div>
+              ) : climbedItems.map(({ it, curRank, prevRank }) => {
+                const isNew = prevRank == null || prevRank > 50;
+                const delta = prevRank != null ? prevRank - curRank : 0;
+                return (
+                  <div key={it.trackId} className="lifecycle-change-row">
+                    <button
+                      type="button"
+                      className="lifecycle-change-song"
+                      onClick={() => c.go('song', it.trackId)}
+                    >
+                      <strong className="ellipsis">{it.title}</strong>
+                      <span className="t3 ellipsis">{it.artist}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="lifecycle-change-trans num"
+                      onClick={() => setExplainItem(it)}
+                      title="Xem bảng tính điểm"
+                    >
+                      <span className="t3">{prevRank != null ? `#${prevRank}` : 'Mới'}</span>
+                      <span className="t3">→</span>
+                      <span style={{ color: '#8ee0a8', fontWeight: 600 }}>#{curRank}</span>
+                      {!isNew && delta > 0 && (
+                        <span style={{ color: '#8ee0a8', fontSize: 10 }}>
+                          (+{delta})
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {loading && visibleItems.length === 0 ? (
+        <div className="insights-state-box t3">Đang tính điểm Yêu thích All-time…</div>
+      ) : error ? (
+        <div className="insights-state-box is-error" role="alert">
+          <p>{error}</p>
+          <button type="button" className="insights-retry-btn" onClick={() => setReloadTick(t => t + 1)}>
+            Thử lại
+          </button>
+        </div>
+      ) : visibleItems.length === 0 ? (
+        <div className="insights-state-box t3">Chưa có đủ dữ liệu để tính Yêu thích All-time.</div>
+      ) : (
+        <div className="card web-song-grid affinity-list">
+          {visibleItems.map((it, idx) => {
+            const lib = trackById.get(it.trackId);
+            const img = vm?.artwork?.tracks?.[it.trackId] || lib?.image;
+            const rawMeta = lib
+              ? (Array.isArray(lib.metadata) && lib.metadata.length ? lib.metadata : trackMetadata(lib, effectiveAsOf))
+              : trackMetadata({ duration_s: it.durationSeconds || undefined }, effectiveAsOf);
+            const albumArtist = lib?.albumArtist || lib?.album_artist || it.artist;
+            const canonicalAlb = canonicalAlbum(albumArtist, lib?.album || it.album || '');
+            const pid = lib?.apple_pid || lib?.applePid || lib?.persistentId || it.persistentId;
+            const inLibrary = lib ? lib.in_library !== 0 : !!pid;
+
+            const row: any = {
+              tid: it.trackId,
+              rank: idx + 1,
+              listIndex: idx + 1,
+              title: lib?.title || it.title,
+              artist: lib?.artist || it.artist,
+              album: canonicalAlb,
+              albumDisplay: canonicalAlb,
+              albumDisplayTone: lib?.albumTone || 'gray',
+              originalAlbum: lib?.originalAlbum || lib?.album || it.album,
+              albumArtist,
+              ini: ini(lib?.title || it.title),
+              img,
+              metadata: rawMeta,
+              titleTone: !inLibrary ? 'outside-library' : (lib?.titleTone || 'gray'),
+              disliked: lib?.disliked === true,
+              artistTone: lib?.artistTone || 'gray',
+              albumTone: lib?.albumTone || 'gray',
+              allTimeRank: lib?.allTimeRank,
+              allTimeChange: lib?.allTimeChange,
+              allTimeComparison: lib?.allTimeComparison,
+              rankWeight: lib?.rankWeight ?? lib?.rank_weight ?? it.rankWeight,
+              noRating: lib?.noRating ?? lib?.no_rating,
+              stopRating: lib?.stopRating ?? lib?.stop_rating ?? Boolean(lib?.stop_rating_at),
+              stop_rating_at: lib?.stop_rating_at,
+              currentStreakDays: lib?.currentStreakDays,
+              applePid: pid,
+              duration_s: lib?.duration_s || it.durationSeconds || undefined,
+              last_played: lib?.last_played ?? lib?.lastPlayed ?? it.lastPlayDate,
+              outsideLibrary: !inLibrary,
+              historySelectable: true,
+              onTap: () => c.go('song', it.trackId),
+            };
+
+            return (
+              <SongListRow
+                key={it.trackId}
+                r={row}
+                twoLine
+                showListRank
+                overrideRight
+                right={
+                  <div className="affinity-right num">
+                    <button
+                      type="button"
+                      className="affinity-score-line affinity-score-trigger"
+                      data-shortcut-action="1"
+                      aria-label={`Giải thích điểm All-time ${row.title}: ${fmtScore(it.displayScore)}`}
+                      title="Chạm để xem bảng tính điểm All-time"
+                      onPointerDown={e => e.stopPropagation()}
+                      onTouchStart={e => e.stopPropagation()}
+                      onMouseDown={e => e.stopPropagation()}
+                      onClick={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setExplainItem(it);
+                      }}
+                    >
+                      <strong className="affinity-score">{fmtScore(it.displayScore)}</strong>
+                      {it.scoreDelta != null && it.scoreDelta !== 0 && (
+                        <span className={'affinity-delta ' + (it.scoreDelta > 0 ? 'is-up' : 'is-down')}>
+                          {it.scoreDelta > 0 ? `+${fmtScore(it.scoreDelta)}` : `−${fmtScore(Math.abs(it.scoreDelta))}`}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                }
+              />
+            );
+          })}
         </div>
       )}
 

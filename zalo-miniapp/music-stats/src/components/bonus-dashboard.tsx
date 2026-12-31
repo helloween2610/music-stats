@@ -363,12 +363,12 @@ function BonusRulesRadar({
                   <BonusRuleIcon ruleId={a.id} size={iconSize} />
                 </g>
                 <text
+                  className="bonus-radar-label"
                   x={textX}
                   y={lbl.y + 0.5}
                   textAnchor="start"
                   dominantBaseline="middle"
                   fill={a.color}
-                  style={{ fontSize: '11.5px', fontWeight: 700 }}
                 >
                   {a.label}
                 </text>

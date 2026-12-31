@@ -97,7 +97,7 @@ export function DesktopNavigation({screen,id,open,today,footerAction,back,playba
     window.addEventListener('keydown',toggle);
     return ()=>window.removeEventListener('keydown',toggle);
   },[]);
-  const isGeneral=(item:DesktopNavLink)=>item.screen==='today'||item.screen==='settings';
+  const isGeneral=(item:DesktopNavLink)=>item.screen==='today'||item.screen==='insights'||item.screen==='settings';
   const renderLink=(item:DesktopNavLink)=>{const active=screen===item.screen&&(!item.id||id?.startsWith(item.id+'~'));return <button key={`${item.screen}:${item.id||''}`} tabIndex={sidebarCollapsed?-1:undefined} aria-description={MAC_DESKTOP?item.label:desktopPeriodTitle(item.screen,today) || item.label} className={`${active?'active':''}${item.subpage?' web-nav-subpage':''}`.trim()} aria-current={active?'page':undefined} onClick={()=>open(item.screen,item.id ? `${item.id}~${today}` : undefined)}>
         {item.icon ? <Icon icon={item.icon} size={19} aria-hidden="true"/> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d={item.path}/></svg>}<span>{MAC_DESKTOP?item.label:desktopPeriodTitle(item.screen,today) || item.label}</span>
       </button>};

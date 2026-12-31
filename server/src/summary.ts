@@ -15,6 +15,7 @@
 // Fixed vs Lark: Monthly cards showed 0 after T05/26 (calendar table stopped), and the Yearly Tracks /
 // Artists cards were stuck on year 2025 (1,082 / 198) while Yearly Plays showed 2026.
 import type { Env } from "./index";
+import { sleepCreditSQL } from "./sleepListening";
 
 const addDays = (day: string, n: number) => new Date(Date.parse(day + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
 
@@ -42,9 +43,9 @@ async function peakProgressPlays(env: Env, asOf: string) {
   const dayOfMonth = Number(asOf.slice(8, 10));
   const row = await env.DB.prepare(
     `WITH per_day AS (
-       SELECT play_date, COUNT(*) AS n FROM plays
-       WHERE track_id IS NOT NULL AND play_date < ?1
-       GROUP BY play_date
+       SELECT p.play_date, COUNT(*) AS n FROM plays p
+       WHERE p.track_id IS NOT NULL AND p.play_date < ?1 AND (${sleepCreditSQL("p")}) >= 1000
+       GROUP BY p.play_date
      ), weekly AS (
        SELECT date(play_date, '-' || ((CAST(strftime('%w', play_date) AS INTEGER) + 6) % 7) || ' days') AS period,
               SUM(n) AS plays
@@ -68,19 +69,19 @@ async function periodStats(env: Env, p: { from: string; to: string; prevFrom: st
   const row = await env.DB.prepare(
     `SELECT COUNT(*) AS plays, COUNT(DISTINCT p.track_id) AS tracks,
             COUNT(DISTINCT COALESCE(t.album_artist, t.artist)) AS artists,
-            SUM(COALESCE(t.duration_s,0))*1000 AS rawDurationMs,
+            COALESCE(SUM(COALESCE(t.duration_s,0)) * 1000, 0) AS rawDurationMs,
             (SELECT COALESCE(SUM(audit_bonus_milli),0)/1000.0 FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?1 AND ?2) AS bonusPlays,
             (SELECT COALESCE(SUM(play_milli),0)/1000.0 FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?1 AND ?2) AS effectivePlays,
             (SELECT COALESCE(SUM(audit_bonus_duration_ms),0) FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?1 AND ?2) AS bonusDurationMs,
             (SELECT COALESCE(SUM(contribution_duration_ms),0) FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?1 AND ?2) AS effectiveDurationMs,
-            (SELECT COUNT(*) FROM plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?3 AND ?4) AS prev_plays,
+            (SELECT COUNT(*) FROM plays p2 WHERE p2.track_id IS NOT NULL AND p2.play_date BETWEEN ?3 AND ?4 AND (${sleepCreditSQL("p2")}) >= 1000) AS prev_plays,
             (SELECT COALESCE(SUM(audit_bonus_milli),0)/1000.0 FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?3 AND ?4) AS prev_bonus_plays,
             (SELECT COALESCE(SUM(play_milli),0)/1000.0 FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?3 AND ?4) AS prev_effective_plays,
-            (SELECT COUNT(*) FROM plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?3 AND ?5) AS progress_prev_plays,
+            (SELECT COUNT(*) FROM plays p3 WHERE p3.track_id IS NOT NULL AND p3.play_date BETWEEN ?3 AND ?5 AND (${sleepCreditSQL("p3")}) >= 1000) AS progress_prev_plays,
             (SELECT COALESCE(SUM(audit_bonus_milli),0)/1000.0 FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?3 AND ?5) AS progress_prev_bonus_plays,
             (SELECT COALESCE(SUM(play_milli),0)/1000.0 FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?3 AND ?5) AS progress_prev_effective_plays
      FROM plays p JOIN tracks t ON t.id = p.track_id
-     WHERE p.play_date BETWEEN ?1 AND ?2`,
+     WHERE p.play_date BETWEEN ?1 AND ?2 AND (${sleepCreditSQL("p")}) >= 1000`,
   )
     .bind(p.from, p.to, p.prevFrom, p.prevTo, p.progressPrevTo ?? p.prevTo)
     .first<{ plays: number; tracks: number; artists: number; rawDurationMs: number; bonusPlays: number; effectivePlays: number; bonusDurationMs: number; effectiveDurationMs: number; prev_plays: number; prev_bonus_plays:number; prev_effective_plays:number; progress_prev_plays: number; progress_prev_bonus_plays:number; progress_prev_effective_plays:number }>();
@@ -118,29 +119,32 @@ export async function summary(env: Env, asOf: string) {
      first_artist AS (SELECT MIN(id) id FROM tracks WHERE artist_id IS NOT NULL GROUP BY artist_id),
      first_album AS (SELECT MIN(id) id, COUNT(*) items FROM tracks WHERE album_id IS NOT NULL GROUP BY album_id),
      first_genre AS (SELECT MIN(id) id FROM tracks WHERE genre_id IS NOT NULL GROUP BY genre_id),
+     raw_log AS (SELECT
+       COUNT(*) rawPlays,
+       COALESCE(SUM(COALESCE(t.duration_s, 0)) * 1000, 0) rawDurationMs
+       FROM plays p LEFT JOIN tracks t ON t.id = p.track_id
+       WHERE p.track_id IS NOT NULL AND p.play_date BETWEEN ?2 AND ?1 AND (${sleepCreditSQL("p")}) >= 1000),
      contribution AS (SELECT
-       COALESCE(SUM(CASE WHEN source<>'bonus' THEN play_milli ELSE 0 END),0)/1000.0 rawPlays,
        COALESCE(SUM(audit_bonus_milli),0)/1000.0 bonusPlays,
        COALESCE(SUM(play_milli),0)/1000.0 effectivePlays,
-       COALESCE(SUM(CASE WHEN source<>'bonus' THEN contribution_duration_ms ELSE 0 END),0) rawDurationMs,
        COALESCE(SUM(audit_bonus_duration_ms),0) bonusDurationMs,
        COALESCE(SUM(contribution_duration_ms),0) effectiveDurationMs
        FROM effective_plays WHERE track_id IS NOT NULL AND play_date BETWEEN ?2 AND ?1),
      baseline AS (SELECT COALESCE(SUM(plays_to_12_2024),0) plays,
        COALESCE(SUM(plays_to_12_2024*COALESCE(duration_s,0)*1000),0) durationMs FROM tracks)
      SELECT
-       baseline.plays+contribution.rawPlays AS plays,
-       baseline.plays+contribution.rawPlays AS rawPlays,
+       baseline.plays+raw_log.rawPlays AS plays,
+       baseline.plays+raw_log.rawPlays AS rawPlays,
        contribution.bonusPlays,
        baseline.plays+contribution.effectivePlays AS effectivePlays,
-       baseline.durationMs+contribution.rawDurationMs AS rawDurationMs,
+       baseline.durationMs+raw_log.rawDurationMs AS rawDurationMs,
        contribution.bonusDurationMs,
        baseline.durationMs+contribution.effectiveDurationMs AS effectiveDurationMs,
        (SELECT COUNT(*) FROM dated) AS songs,
        (SELECT COUNT(*) FROM first_artist JOIN dated USING (id)) AS artists,
        (SELECT COUNT(*) FROM first_album JOIN dated USING (id) WHERE items >= 5) AS albums,
        (SELECT COUNT(*) FROM first_genre JOIN dated USING (id)) AS genres
-     FROM baseline CROSS JOIN contribution`,
+     FROM baseline CROSS JOIN raw_log CROSS JOIN contribution`,
   )
     .bind(asOf, env.LASTFM_FROM)
     .first<Record<string, number>>();

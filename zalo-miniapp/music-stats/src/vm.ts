@@ -350,10 +350,12 @@ export function charts(c: Ctx, song: Any, art: Any, cd: Any = SAMPLE_CD) {
   if (scr === "song" && song && song.months) {
     const mL = song.mL || S.M14, rawRanks = song.rankMonths || song.ranks || [];
     const ranks = mL.map((_: string, i: number) => rawRanks[i] ?? null);
+    const affinityRanks: (number | null)[] = Array.isArray(song.affinityRankMonths) ? song.affinityRankMonths : [];
     const selected = Math.min(sel("sh", song.months.length - 1), song.months.length - 1);
     const rank = ranks[selected];
-    ch.sh = songHistoryChart(song.months, ranks, mL, { ...((DESKTOP_WEB || MAC_DESKTOP) ? { w: 1100, h: 250 } : {}), currentRank: song.currentRank, sel: selected, onSel: on("sh") });
-    rd.sh = `T${mL[selected]} · ${song.months[selected]} lượt · ${rank == null ? "chưa có hạng" : "hạng #" + rank}`;
+    const affinityRank = affinityRanks[selected];
+    ch.sh = songHistoryChart(song.months, ranks, mL, { ...((DESKTOP_WEB || MAC_DESKTOP) ? { w: 1100, h: 250 } : {}), currentRank: song.currentRank, affinityRanks, sel: selected, onSel: on("sh") });
+    rd.sh = `T${mL[selected]} · ${song.months[selected]} lượt · ${rank == null ? "chưa có hạng" : "hạng #" + rank}${affinityRank != null ? ` · yêu thích #${affinityRank}` : ""}`;
     periodOptions.sh = mL.map((label: string, index: number) => ({ label: `T${label}`, period: `20${label.slice(3, 5)}-${label.slice(0, 2)}`, index }));
   }
   if (scr === "artist" && art && art.hours) {
@@ -425,11 +427,12 @@ function sampleVM(c: Ctx) {
     periodSortChips: chips(["Giờ nghe", "Lượt", "Lịch sử"], p.periodSort === "Điểm All time" ? "Lượt" : p.periodSort, v => c.set(() => ({ periodSort: v as UI["periodSort"] }))),
     songIsStreak: p.songView === "Nghe liên tiếp",
     songIsHistory: p.songView === "Lịch sử",
-    songViewTabs: chips(["Danh sách", "Nghe liên tiếp", "Tăng hạng", "Mới vào", "Lịch sử"],
-      p.songView === "Nghe liên tiếp" ? "Nghe liên tiếp" : p.songView === "Lịch sử" ? "Lịch sử" : p.filter === "Đang lên" ? "Tăng hạng" : p.filter === "Mới vào" ? "Mới vào" : "Danh sách",
+    songIsAffinity: p.songView === "Yêu thích",
+    songViewTabs: chips(["BXH", "Yêu thích", "Nghe liên tiếp", "Tăng hạng", "Mới vào", "Lịch sử"],
+      p.songView === "Yêu thích" ? "Yêu thích" : p.songView === "Nghe liên tiếp" ? "Nghe liên tiếp" : p.songView === "Lịch sử" ? "Lịch sử" : p.filter === "Đang lên" ? "Tăng hạng" : p.filter === "Mới vào" ? "Mới vào" : "BXH",
       value => c.set(() => value === "Tăng hạng" || value === "Mới vào"
         ? {songView:"Danh sách",filter:value === "Tăng hạng" ? "Đang lên" : value}
-        : {songView:value as UI["songView"],filter:"Tất cả"})),
+        : {songView:(value === "BXH" ? "Danh sách" : value) as UI["songView"],filter:"Tất cả"})),
     periodRisingNote: "",
     periodFilterChips: chips(["Tất cả", "Đang lên", "Mới vào"], p.periodFilter, v => c.set(() => ({ periodFilter: v }))),
     topArtistsTitle: `Top ${DESKTOP_OVERVIEW ? 12 : 6} Artists ${p.scope}`, topSongsTitle: `Top 10 Songs ${p.scope}`,
@@ -691,6 +694,12 @@ function serverGet(c: Ctx) {
         D.libraryMembershipReady = true;
         break;
       }
+    }
+    // Keep the previous complete metadata snapshot on screen while a newer
+    // library generation's pages are still downloading, preventing all row
+    // metadata from vanishing and flashing back in.
+    if (!D.metadataRows && metadataPagesCache?.rows.length) {
+      D.metadataRows = metadataPagesCache.rows;
     }
     // The server owns TR ids used by ranks/history; Music.app owns current
     // membership and persistent ids. Reconcile once here so a late server page
@@ -986,6 +995,15 @@ function serverGet(c: Ctx) {
     if (id && /^TR/i.test(id)) {
       D.songId = id;
       const hasSong = pull("song", "/song/" + encodeURIComponent(id) + "?history=v3&v=3", true);
+      if (Array.isArray(D.song?.affinityHistory)) {
+        D.songAffinityHist = { history: D.song.affinityHistory };
+      } else if (D.song && D.songSt !== "loading") {
+        // Only fetch separate /insights/affinity-history when /song/:id has loaded
+        // without embedded affinityHistory (e.g. Web preview). Native SQLite already
+        // embeds affinityHistory inside /song/:id in 1 single roundtrip.
+        const affEntry = fetchJson(`/insights/affinity-history?trackId=${encodeURIComponent(id)}&asOf=${encodeURIComponent(D.sum?.asOf || vnToday())}&v=2`, false);
+        if (affEntry.data != null) D.songAffinityHist = affEntry.data;
+      }
       // A verified native route is asynchronous even though it reads SQLite.
       // Do not turn that in-flight local read into a server-unavailable page;
       // keep a native-library fallback if one exists, otherwise show loading.
@@ -1353,7 +1371,7 @@ function mapServer(c: Ctx, D: Any) {
     const compactDelta = (playDelta:number|null, listeningDelta:number|null, label:string) => {
       if (playDelta == null && listeningDelta == null) return `— ${label}`;
       const mark = (delta:number|null) => delta == null ? "— " : delta > 0 ? "▲ " : delta < 0 ? "▼ " : "";
-      const plays = playDelta == null ? "—" : `${mark(playDelta)}${fmtPlays(Math.abs(Math.round(playDelta)))}`;
+      const plays = playDelta == null ? "—" : `${mark(playDelta)}${fmtPlays(Math.abs(Math.round(playDelta * 10) / 10))}`;
       if (listeningDelta == null) return `${plays} ${label}`;
       const totalMinutes = Math.round(Math.abs(listeningDelta)/60);
       const totalHours = Math.floor(totalMinutes/60);
@@ -1463,17 +1481,18 @@ function mapServer(c: Ctx, D: Any) {
     const currentAsOf = D.sum?.asOf || H.asOf || asOf;
     const selectedSongAsOf = songRankAsOf(p, currentAsOf);
     const selectedYm = selectedSongAsOf.slice(0, 7);
-    const showSongMonthChanges = selectedYm < currentAsOf.slice(0, 7);
+    const isCurrentMonth = selectedYm >= currentAsOf.slice(0, 7);
+    const showSongMonthChanges = true;
     const selectedPeriod = per(selectedYm), previousPeriod = per(prevYm(selectedYm));
     const historyRank = (r: Any, period: string) => (r.history || []).find((point: Any) => per(point.period) === period)?.rank;
-    const sourceRows = showSongMonthChanges
-      ? (H.rows || []).flatMap((r: Any) => {
-        const rank = historyRank(r, selectedPeriod) ?? (H.asOf?.slice(0, 7) === selectedYm ? r.rank : undefined);
-        if (!(Number.isInteger(rank) && rank > 0 && rank <= 100)) return [];
-        const previous = historyRank(r, previousPeriod);
-        return [{ ...r, rank, previous: Number.isInteger(previous) && previous > 0 ? previous : null }];
-      }).sort((a: Any, b: Any) => a.rank - b.rank)
-      : (H.rows || []).filter((r: Any) => r.rank >= 1 && r.rank <= 100).sort((a: Any, b: Any) => a.rank - b.rank);
+    const sourceRows = (H.rows || []).flatMap((r: Any) => {
+      const rank = isCurrentMonth
+        ? r.rank
+        : (historyRank(r, selectedPeriod) ?? (H.asOf?.slice(0, 7) === selectedYm ? r.rank : undefined));
+      if (!(Number.isInteger(rank) && rank > 0 && rank <= 100)) return [];
+      const previous = historyRank(r, previousPeriod);
+      return [{ ...r, rank, previous: Number.isInteger(previous) && previous > 0 ? previous : null }];
+    }).sort((a: Any, b: Any) => a.rank - b.rank);
     const rowDelta = (r: Any) => showSongMonthChanges && r.previous != null ? r.previous - r.rank : 0;
     o.songRankMonthChips = songRankPeriodChips(p, currentAsOf, (value) => c.set(() => ({ songRankAsOf: value })));
     o.songFilterNote = p.filter === "Mới vào" ? `Từ hạng ngoài Top ${limit} ở ${previousPeriod} lên Top ${limit} ${selectedPeriod}.` : "";
@@ -1487,7 +1506,9 @@ function mapServer(c: Ctx, D: Any) {
           ? "Chỉ có 1 mốc hạng lịch sử được lưu. Các tháng trước không có snapshot trong Top 300 hoặc bài chưa đủ dữ liệu để xếp hạng."
           : `${historyCount} mốc hạng lịch sử được lưu trong phạm vi Top 300.`;
       const rankHistoryLabel = historyCount === 1 ? "1 mốc" : historyCount === 0 ? (r.best ? "mốc cũ ngoài kỳ" : "chưa có mốc cũ") : `${historyCount} mốc`;
-      return { tid: r.track_id, rank: r.rank, metricPlays:effectivePlays(r),metricHours:effectiveHours(r),metric: fmtPlays(effectivePlays(r)), listening: hasEffectiveDuration(r)?fmtH(effectiveHours(r)):fmtMin(r.minutes || 0), timeFirst: true, chg: !showSongMonthChanges || r.previous == null ? "–" : chgEl(delta), title: r.title, artist: r.artist || "Chưa rõ nghệ sĩ", lv: "lv" + (r.level ?? "–"),
+      const prevHistRank = historyRank(r, previousPeriod);
+      const prevPeriodRank = Number.isInteger(prevHistRank) && prevHistRank > 0 ? prevHistRank : null;
+      return { tid: r.track_id, rank: r.rank, prevPeriodRank, metricPlays:effectivePlays(r),metricHours:effectiveHours(r),metric: fmtPlays(effectivePlays(r)), listening: hasEffectiveDuration(r)?fmtH(effectiveHours(r)):fmtMin(r.minutes || 0), timeFirst: true, chg: !showSongMonthChanges || r.previous == null ? "–" : chgEl(delta), title: r.title, artist: r.artist || "Chưa rõ nghệ sĩ", lv: "lv" + (r.level ?? "–"),
         rankTrendClass: delta > 0 ? "rank-trend-up" : delta < 0 ? "rank-trend-down" : "", hideRankProgress: !showSongMonthChanges || (showSongMonthChanges && r.previous === r.rank),
         ...(showSongMonthChanges && r.previous !== r.rank ? { monthRankPrevious: r.previous, monthRankCurrent: r.rank, monthRankPreviousPeriod: previousPeriod, monthRankCurrentPeriod: selectedPeriod } : {}),
         peak: r.best ? `Cao nhất #${r.best.rank} · ${per(r.best.period)}` : "Cao nhất –", months: `${r.monthsInTop100 ?? 0} tháng trong top 100`, rankHistoryNote, rankHistoryLabel, spark: sparkGap(songRankTimeline(r.history || [], showSongMonthChanges ? selectedSongAsOf : H.asOf || asOf, r.rank).ranks, { w: 54, h: 26, full: true, trimLeading: true, color: "var(--song-history-rank)" }), onTap: r.track_id ? toSong(r.track_id) : noop };
@@ -1791,7 +1812,7 @@ function mapServer(c: Ctx, D: Any) {
     o.isMonth = isM; o.isAll = all;
     // Tổng quan đếm bài / nghệ sĩ / album đã nghe trong phạm vi (khác dòng "Tổng" ở Hôm nay: cả thư viện)
     const SLP = ["lượt", "bài đã nghe", "nghệ sĩ", "album", "thể loại"];
-    o.stats = [effectivePlays(T), T.songs, T.artists, T.albums, T.genres].map((v, k) => ({ v: vn(v || 0), l: SLP[k], span: k < 3 ? 2 : 3 }));
+    o.stats = [rawChartPlays(T), T.songs, T.artists, T.albums, T.genres].map((v, k) => ({ v: vn(v || 0), l: SLP[k], span: k < 3 ? 2 : 3 }));
     o.hasBefore = before != null; o.beforeL = before != null ? `Trước khi theo dõi: ${vn(before)} lượt (cột bị cắt)` : "";
     o.dayTitle = `M${mm}/${scYm.slice(2,4)}`;
     const months = (O.months || []).map((m: Any) => ({ month: m.month, l: mlab(m.month), plays: rawChartPlays(m), hours: effectiveHours(m) }));
@@ -1842,7 +1863,7 @@ function mapServer(c: Ctx, D: Any) {
       wd: Array(7).fill(0), hr: arrOf(O.byHour, 24, (x) => x.k ?? x.hour ?? x.h, true) };
     if (Array.isArray(O.byWeekday)) O.byWeekday.forEach((x: Any, idx: number) => { const k = typeof x === "number" ? idx : x.k ?? x.weekday ?? x.dow; const v = typeof x === "number" ? x : rawChartPlays(x); if (k != null) ov.wd[(k + 6) % 7] = v; });
     ov.dayDef = p.scope === "Tháng" ? Math.max(0, Number(viewAsOf.slice(8, 10)) - 1) : dim - 1;
-    o.monthEmpty = isM && !effectivePlays(T);
+    o.monthEmpty = isM && !rawChartPlays(T);
     o.monthWeeks = isM ? monthWeeks(scYm, viewAsOf, ov.day) : [];
     const scope = scopeValue(p.scope, viewAsOf), label = periodLabel(scope);
     const compactLabel = /^\d{4}-\d{2}$/.test(scope) ? `M${scope.slice(5)}/${scope.slice(2,4)}` : label;
@@ -1877,9 +1898,9 @@ function mapServer(c: Ctx, D: Any) {
         storyKind: isM ? "month" : (!all && /^\d{4}$/.test(scope) ? "year" : null),
         storyKey: (isM || (!all && /^\d{4}$/.test(scope))) ? scope : null,
         title:isM ? `Tóm tắt tháng ${Number(mm)}` : all ? "Tóm tắt All time" : `Tóm tắt ${scope}`,
-        status:`${fmtPlays(effectivePlays(T),{unit:'lượt'})} · ${vn(T.songs || 0)} bài · ${vn(T.artists || 0)} nghệ sĩ · ${vn(T.albums || 0)} Albums`,
+        status:`${fmtPlays(rawChartPlays(T),{unit:'lượt'})} · ${vn(T.songs || 0)} bài · ${vn(T.artists || 0)} nghệ sĩ · ${vn(T.albums || 0)} Albums`,
         metrics:[
-          {value:vn(effectivePlays(T)),label:"lượt"},
+          {value:vn(rawChartPlays(T)),label:"lượt"},
           {value:vn(T.songs || 0),label:"bài"},
           {value:vn(T.artists || 0),label:"nghệ sĩ"},
           {value:vn(T.albums || 0),label:"Albums"},
@@ -2057,7 +2078,12 @@ function mapServer(c: Ctx, D: Any) {
     const bestPoint = rh.reduce((best: Any, point: Any) => Number.isInteger(point.rank) && point.rank > 0 && point.rank !== at?.rank && (!best || point.rank < best.rank) ? point : best, null);
     const bestRank = bestPoint?.rank ?? null;
     const chg = at && bestRank != null ? bestRank - at.rank : null;
-    const sObj = { months: mv, mL: win.map(mlab), rankMonths, ranks, rL: timeline.labels, currentRank: at?.rank, ranked: !!at };
+    const affRankByMonth = new Map<string, number>();
+    for (const pt of (D.songAffinityHist?.history || []) as Array<{ period: string; rank: number }>) {
+      if (pt?.period && Number.isInteger(pt.rank) && pt.rank > 0) affRankByMonth.set(String(pt.period).slice(0, 7), pt.rank);
+    }
+    const affinityRankMonths = win.map((m) => affRankByMonth.get(m) ?? null);
+    const sObj = { months: mv, mL: win.map(mlab), rankMonths, affinityRankMonths, ranks, rL: timeline.labels, currentRank: at?.rank, ranked: !!at };
     Object.assign(o, charts(c, sObj, null, {}));
     const scoreV = stop && tr.my_rating != null ? `★ ${Math.round(tr.my_rating / 20)}/5` : rt && rt.rating != null ? String(Math.round(rt.rating)) : "–";
     const days = rt && rt.days_in_library != null ? rt.days_in_library : null;

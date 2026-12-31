@@ -1125,7 +1125,7 @@ function LyricsModeButton({enabled,mode,onToggle,onMode,meterDesign,shuffleIndic
   </button>;
 }
 
-function NativePlayerLyrics({ trackID, title, artist, album, duration, elapsed, synced, onSeek }: { trackID?: string; title: string; artist:string; album?:string; duration:number; elapsed: number; synced:boolean; onSeek:(at:number)=>void }) {
+export function NativePlayerLyrics({ trackID, title, artist, album, duration, elapsed, synced, onSeek, autoScrollOnly=false }: { trackID?: string; title: string; artist:string; album?:string; duration:number; elapsed: number; synced:boolean; onSeek:(at:number)=>void; autoScrollOnly?:boolean }) {
   const [data,setData]=useState<Lyrics|null>(null);
   const [error,setError]=useState<DiscoveryError|null>(null);
   const [attempt,setAttempt]=useState(0);
@@ -1157,20 +1157,32 @@ function NativePlayerLyrics({ trackID, title, artist, album, duration, elapsed, 
   const waiting = lyricWaitingIndex(lines, elapsed);
   useEffect(()=>{
     const container=host.current;
-    if(!container || active<0 || Date.now()<manualUntil.current)return;
-    const line=container.querySelector<HTMLElement>(`[data-lyric-index="${active}"]`);
-    if(!line)return;
-    if(MAC_DESKTOP&&container.closest('.is-vu-mode')){
-      const bounds=container.getBoundingClientRect(), item=line.getBoundingClientRect();
-      if(item.left<bounds.left+24||item.right>bounds.right-24){
-        container.scrollTo({left:Math.max(0,container.scrollLeft+item.left-bounds.left-24),top:0,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+    if(!container)return;
+    if(!autoScrollOnly && Date.now()<manualUntil.current)return;
+    if(active>=0){
+      const line=container.querySelector<HTMLElement>(`[data-lyric-index="${active}"]`);
+      if(!line)return;
+      if(MAC_DESKTOP&&container.closest('.is-vu-mode')){
+        const bounds=container.getBoundingClientRect(), item=line.getBoundingClientRect();
+        if(item.left<bounds.left+24||item.right>bounds.right-24){
+          container.scrollTo({left:Math.max(0,container.scrollLeft+item.left-bounds.left-24),top:0,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+        }
+        return;
       }
+      const top=container.scrollTop+line.getBoundingClientRect().top-container.getBoundingClientRect().top-container.clientHeight*.3;
+      container.scrollTo({top:Math.max(0,top),behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
       return;
     }
-    const top=container.scrollTop+line.getBoundingClientRect().top-container.getBoundingClientRect().top-container.clientHeight*.3;
-    container.scrollTo({top:Math.max(0,top),behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
-  },[active,lines]);
-  const pauseFollow=()=>{manualUntil.current=Date.now()+8000;};
+    // Plain-lyrics proportional auto-scroll when manual scrolling is disabled.
+    if(autoScrollOnly && data?.status==='found' && !lines.length && duration>0){
+      const maxScroll=Math.max(0,container.scrollHeight-container.clientHeight);
+      if(maxScroll>0){
+        const ratio=Math.min(1,Math.max(0,elapsed/duration));
+        container.scrollTo({top:maxScroll*ratio,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+      }
+    }
+  },[active,lines,autoScrollOnly,data?.status,duration,elapsed]);
+  const pauseFollow=()=>{if(!autoScrollOnly)manualUntil.current=Date.now()+8000;};
   return <main ref={host} onWheel={()=>{hold.cancel();pauseFollow();}} onScroll={()=>hold.cancel()} onTouchStart={event=>{if(event.touches.length>1)hold.cancel();pauseFollow();}} onPointerDown={pauseFollow} className={`native-player-lyrics${lines.length?' has-synced-lyrics':''}`} aria-label={`Lyrics: ${title}`}>
     {MAC_DESKTOP&&<div className="mac-expanded-lyrics-heading"><span>LYRICS</span><strong>{title}</strong></div>}
     {!trackID&&(!title||!artist)?<p role="status">Thiếu tên bài hoặc nghệ sĩ để tìm lyrics.</p>

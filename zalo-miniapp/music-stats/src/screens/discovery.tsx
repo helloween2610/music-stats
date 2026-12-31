@@ -409,11 +409,13 @@ function SavedOldQueueSection({artwork,playlistArtwork,library,c,query}:{artwork
   const visibleItems=active.items.map((item,idx)=>({item,idx})).filter(({item})=>match(`${item.title} ${item.artist} ${item.album || ''}`));
   if(!visibleItems.length)return null;
   const playAll=()=>{
+    const totalSec=active.items.reduce((sum,it)=>sum+Math.max(0,Number(it.duration||0)),0);
     void runQueueReplacement(nativePlayerSnapshot().state,()=>{
       void playSectionFromHereInNativeApp(nativeItems,0,'play',undefined,false,undefined,false,undefined,active.title).then(ok=>{
+        if(ok)deleteSavedQueue(active.id);
         c.ptoast(ok?`Đang phát lại queue cũ (${nativeItems.length} bài).`:'Phát lại queue chỉ hỗ trợ trên ứng dụng Mac / iPhone.');
       });
-    });
+    },{title:active.title||'Queue cũ',trackCount:nativeItems.length,durationSec:totalSec||undefined});
   };
   return <section className="new-dashboard-section saved-old-queue-section">
     <div className="saved-old-queue-head">

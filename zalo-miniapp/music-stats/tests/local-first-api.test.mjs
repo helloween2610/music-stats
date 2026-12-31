@@ -129,25 +129,30 @@ test('scheduled native invalidation never discards or blanks an in-flight SQLite
   assert.equal(calls, 2);
 });
 
-test('a missing or rejected local response falls back online and keeps the last saved data offline', async () => {
+test('failed warm local read keeps last saved data without falling back to D1 online or offline', async () => {
   let calls = 0;
-  let localError = false;
+  let failLocal = false;
   const api = await load({
-    read: async () => { if (localError) throw Error('SQLite unavailable'); return null; },
-    fetchPage: async () => { calls++; return Response.json(rows(2)); },
+    read: async () => { if (failLocal) throw Error('SQLite unavailable'); return rows(2); },
+    fetchPage: async () => { calls++; return Response.json(rows(99)); },
   });
   assert.deepEqual(await api.getSavedData(path), rows(2));
-  localError = true;
-  assert.deepEqual(await api.getFresh(path), rows(2));
-  assert.equal(calls, 2);
-  navigator.onLine = false;
-  api.invalidate(() => true,true);
+  failLocal = true;
+  await assert.rejects(api.getFresh(path), /SQLite unavailable/);
+  assert.equal(calls, 0);
+  api.invalidate(() => true, true);
   const entry = api.fetchJson(path);
-  // A failed warm refresh keeps the last successful same-session payload.
+  // A failed warm refresh keeps the last successful same-session payload without hitting D1.
   assert.deepEqual(entry.data, rows(2));
   await flush();
   assert.deepEqual(entry.data, rows(2));
-  assert.equal(calls, 2);
+  assert.equal(calls, 0);
+  navigator.onLine = false;
+  api.invalidate(() => true, true);
+  const offlineEntry = api.fetchJson(path);
+  await flush();
+  assert.deepEqual(offlineEntry.data, rows(2));
+  assert.equal(calls, 0);
 });
 
 test('native refresh waits for SQLite to catch up before invalidating display data', async () => {
@@ -233,4 +238,32 @@ test('failed setting write does not replace saved value, offline first read fall
   assert.equal((await api.postJson('/settings/song-ranking',{track_id:'TR03243',weight:.25})).status,500);
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:{onLine:false}});
   assert.equal((await api.getFresh(settingPath)).setting.weight,.75);
+});
+
+test('local null or local error never falls back to Cloudflare D1 once SQLite mirror is ready', async () => {
+  let serverCalls = 0;
+  const api = await load({
+    read: async () => null,
+    fetchPage: async () => { serverCalls++; return {ok:true,status:200,json:async () => rows(1)}; },
+  });
+  const missing = api.fetchJson(path);
+  await flush();
+  assert.equal(serverCalls, 0);
+  assert.equal(missing.st, 'err');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.code, 'not_found');
+
+  await assert.rejects(api.getFresh(path), /local_not_found/);
+  assert.equal(serverCalls, 0);
+
+  // Only fresh-install 'native mirror is not ready' may fall back to server.
+  const booting = await load({
+    read: async () => { throw new Error('native mirror is not ready'); },
+    fetchPage: async () => { serverCalls++; return {ok:true,status:200,json:async () => rows(5), headers: new Headers()}; },
+  });
+  const booted = booting.fetchJson(path);
+  await flush();
+  await flush();
+  assert.equal(serverCalls, 1);
+  assert.deepEqual(booted.data, rows(5));
 });

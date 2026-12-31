@@ -6,6 +6,8 @@ import {
   loadLocalReleaseYearsInNativeApp, loadLocalSummaryInNativeApp, loadLocalDailyInNativeApp,
   loadLocalOverviewInNativeApp, loadLocalSongChartInNativeApp, loadLocalArtistChartInNativeApp,
   loadLocalScopedSongHistoryInNativeApp, loadLocalSongHistoryInNativeApp, loadLocalSongStreaksInNativeApp, loadLocalCollectionStreaksInNativeApp, loadLocalSongDetailInNativeApp,
+  loadLocalCurrentAffinityInNativeApp, loadLocalAllTimeAffinityInNativeApp, loadLocalAffinityHistoryInNativeApp,
+  loadLocalStatsActionInNativeApp,
   loadLocalPeriodHistoryInNativeApp,
   loadLocalArtistHistoryInNativeApp,
   loadLocalArtistDetailInNativeApp, loadLocalAlbumHistoryInNativeApp,
@@ -21,6 +23,41 @@ import {
   searchLocalLibraryInNativeApp, loadLocalTitleRulesInNativeApp,
 } from '@/lib/ios-bridge';
 import { loadLocalStarUp } from '@/lib/local-star-up';
+import { onThisDayTargetDates } from '../../../../shared/on-this-day';
+import type { StoryPeriodKind } from '../../../../shared/music-story';
+import {
+  buildLocalBonusDashboard,
+  buildLocalLongevityIndex,
+  buildLocalMusicStory,
+  buildLocalPersonalRecords,
+  buildLocalSongLifecycle,
+  computeLocalStoryBounds,
+} from '@/lib/local-insights';
+
+async function loadCompactConfirmedErasJson(): Promise<string | undefined> {
+  try {
+    const mod = await import('@/lib/eras-index-store');
+    const loaded = await mod.loadSharedMusicalEras();
+    const compact = (loaded?.result?.segments || [])
+      .filter(seg => seg.kind === 'era')
+      .map(seg => {
+        const t10 = (seg.topSongs || [])
+          .slice(0, 10)
+          .map(s => String(s.trackId || '').trim())
+          .filter(Boolean);
+        return {
+          id: seg.id,
+          s: seg.startDate || `${seg.startMonth}-01`,
+          e: seg.endDate || `${seg.endMonth}-31`,
+          t10,
+          sig: t10[0] || null,
+        };
+      });
+    return compact.length ? JSON.stringify(compact) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 type Parity = {ok?: boolean; lastfmFrom?: string; engineVersion?: string};
 type MirrorReady = {schemaVersion?: number; lastfmFrom?: string};
@@ -56,13 +93,25 @@ export function hasStoredLocalStatsMirrorMarker() {
   return !!readiness()?.lastfmFrom;
 }
 
+const LOCAL_SETTINGS_ROUTES = new Set([
+  '/settings/song-ranking',
+  '/settings/bonus',
+  '/settings/artist-ranking',
+  '/settings/presentation',
+  '/settings/gesture',
+  '/settings/playlist-ranking',
+  '/settings/alltime-ranking',
+  '/settings/release-scan',
+  '/settings/album-groups',
+]);
+
 function factualMirrorRoute(pathname: string) {
   return pathname === '/recent' || pathname === '/plays/reconciliation'
     || pathname === '/board' || pathname === '/notifications'
     || pathname === '/library' || pathname === '/library/unmatched'
-    || pathname.startsWith('/settings/') || pathname === '/library/generation'
+    || LOCAL_SETTINGS_ROUTES.has(pathname) || pathname === '/library/generation'
     || pathname === '/library/metadata' || pathname === '/library/search'
-    || pathname === '/library/title-rules' || pathname === '/settings/bonus'
+    || pathname === '/library/title-rules'
     || pathname === '/bonus/events' || pathname === '/bonus/track';
 }
 
@@ -75,6 +124,12 @@ function localRoute(pathname: string) {
     || pathname === '/history/current-streaks' || pathname === '/history/artist-streaks' || pathname === '/history/album-streaks' || pathname === '/history/song-streaks' || pathname === '/history/songs' || pathname === '/history/artists'
     || pathname === '/history/albums' || pathname === '/history/albums-summary'
     || pathname === '/charts/songs' || pathname === '/charts/artists' || pathname === '/charts/albums'
+    || pathname === '/insights/affinity' || pathname === '/insights/affinity-alltime' || pathname === '/insights/affinity-history'
+    || pathname === '/insights/lifecycle' || pathname === '/insights/sessions' || pathname === '/insights/calendar'
+    || pathname === '/insights/personal-records' || pathname === '/insights/simulator-input' || pathname === '/insights/world-map'
+    || pathname === '/history/day' || pathname === '/history/eras-input' || pathname === '/history/longevity-index' || pathname === '/history/track-hours'
+    || pathname === '/bonus/dashboard'
+    || pathname === '/memories/on-this-day' || pathname === '/memories/on-this-month' || pathname === '/memories/story'
     || pathname === '/release-years' || pathname.startsWith('/song/') || pathname.startsWith('/artist/');
 }
 
@@ -305,6 +360,111 @@ function readReadyLocalStatsPath(path: string, ready: {lastfmFrom: string; rankR
   if (url.pathname.startsWith('/song/')) {
     const id = decodeURIComponent(url.pathname.slice('/song/'.length));
     return id ? loadLocalSongDetailInNativeApp({id, asOf, lastfmFrom: ready.lastfmFrom}) : null;
+  }
+  if (url.pathname === '/insights/affinity') {
+    return loadLocalCurrentAffinityInNativeApp({asOf});
+  }
+  if (url.pathname === '/insights/affinity-alltime') {
+    return loadCompactConfirmedErasJson().then(erasJson =>
+      loadLocalAllTimeAffinityInNativeApp({asOf, lastfmFrom: ready.lastfmFrom, erasJson}),
+    );
+  }
+  if (url.pathname === '/insights/affinity-history') {
+    const trackId = url.searchParams.get('trackId')?.trim() || '';
+    return trackId
+      ? loadCompactConfirmedErasJson().then(erasJson =>
+          loadLocalAffinityHistoryInNativeApp({trackId, asOf, lastfmFrom: ready.lastfmFrom, erasJson}),
+        )
+      : null;
+  }
+  if (url.pathname === '/insights/lifecycle') {
+    const entityId = url.searchParams.get('entityId')?.trim() || undefined;
+    return loadLocalStatsActionInNativeApp('lifecycle-data', { asOf, entityId }, 45_000)
+      .then(raw => raw ? buildLocalSongLifecycle(raw, asOf, entityId) : null);
+  }
+  if (url.pathname === '/history/day') {
+    const date = url.searchParams.get('date')?.trim() || asOf;
+    return loadLocalStatsActionInNativeApp('day-plays', { date });
+  }
+  if (url.pathname === '/insights/sessions') {
+    const from = url.searchParams.get('from')?.trim() || asOf;
+    const to = url.searchParams.get('to')?.trim() || asOf;
+    return loadLocalStatsActionInNativeApp('range-plays', { from, to, asOf }, 45_000);
+  }
+  if (url.pathname === '/insights/calendar') {
+    const from = url.searchParams.get('from')?.trim() || asOf;
+    const to = url.searchParams.get('to')?.trim() || asOf;
+    return loadLocalStatsActionInNativeApp('calendar-days', {
+      from,
+      to,
+      asOf,
+      mode: url.searchParams.get('mode')?.trim() || undefined,
+      q: url.searchParams.get('q')?.trim() || undefined,
+      artist: url.searchParams.get('artist')?.trim() || undefined,
+      trackId: url.searchParams.get('trackId')?.trim() || undefined,
+    }, 30_000);
+  }
+  if (url.pathname === '/insights/personal-records') {
+    return loadLocalStatsActionInNativeApp('personal-records-data', { asOf }, 45_000)
+      .then(raw => raw ? buildLocalPersonalRecords(raw, asOf) : null);
+  }
+  if (url.pathname === '/bonus/dashboard') {
+    const today = asOf;
+    const rawFrom = url.searchParams.get('from')?.trim() || '';
+    const rawTo = url.searchParams.get('to')?.trim() || today;
+    const shift30 = (ymd: string) => new Date(Date.parse(`${ymd}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10);
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : shift30(today);
+    const to = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : today;
+    const dashAsOf = to < today ? to : today;
+    const trackFilter = url.searchParams.get('trackId')?.trim() || '';
+    const ruleFilter = url.searchParams.get('rule')?.trim() || '';
+    const statusFilter = url.searchParams.get('status')?.trim() || 'effective';
+    const metric = url.searchParams.get('metric') === 'duration' ? 'duration' : 'plays';
+    return loadLocalStatsActionInNativeApp('bonus-dashboard-data', {
+      from, to, asOf: dashAsOf, lastfmFrom: ready.lastfmFrom, trackId: trackFilter || undefined,
+    }, 45_000).then(raw => raw ? buildLocalBonusDashboard(raw, { from, to, today, trackFilter, ruleFilter, statusFilter, metric }) : null);
+  }
+  if (url.pathname === '/history/eras-input') {
+    return loadLocalStatsActionInNativeApp('eras-input', { asOf }, 45_000);
+  }
+  if (url.pathname === '/history/longevity-index') {
+    return loadLocalStatsActionInNativeApp('longevity-data', { asOf }, 45_000)
+      .then(raw => raw ? buildLocalLongevityIndex(raw, asOf) : null);
+  }
+  if (url.pathname === '/history/track-hours') {
+    return loadLocalStatsActionInNativeApp('track-hours', { asOf, lastfmFrom: ready.lastfmFrom }, 30_000);
+  }
+  if (url.pathname === '/memories/on-this-day') {
+    const anchorDate = url.searchParams.get('date')?.trim() || asOf;
+    const includeRecent = url.searchParams.get('includeRecent') === '1';
+    const targetDates = onThisDayTargetDates(anchorDate, undefined, { includeRecent });
+    return loadLocalStatsActionInNativeApp('on-this-day', {
+      anchorDate, asOf, targetDates: targetDates.join(','),
+    }, 30_000);
+  }
+  if (url.pathname === '/memories/on-this-month') {
+    const anchorYear = Number(url.searchParams.get('year')) || Number(asOf.slice(0, 4));
+    const month = Number(url.searchParams.get('month')) || Number(asOf.slice(5, 7));
+    return loadLocalStatsActionInNativeApp('on-this-month', { anchorYear, month, asOf }, 30_000);
+  }
+  if (url.pathname === '/memories/story') {
+    const rawKind = (url.searchParams.get('kind') || 'month').trim();
+    const kind: StoryPeriodKind = rawKind === 'year' || rawKind === 'quarter' ? rawKind : 'month';
+    const key = (url.searchParams.get('key') || (kind === 'year' ? asOf.slice(0, 4) : asOf.slice(0, 7))).trim();
+    const bounds = computeLocalStoryBounds(kind, key, asOf);
+    return loadLocalStatsActionInNativeApp('music-story-data', {
+      from: bounds.from, to: bounds.to, compareFrom: bounds.compareFrom, compareTo: bounds.compareTo,
+    }, 30_000).then(raw => raw ? buildLocalMusicStory(raw, kind, key, bounds) : null);
+  }
+  if (url.pathname === '/insights/simulator-input') {
+    const mode = url.searchParams.get('mode') === 'ft0424' ? 'ft0424' : 'at';
+    return loadLocalStatsActionInNativeApp('simulator-input', { mode, asOf, lastfmFrom: ready.lastfmFrom }, 45_000);
+  }
+  if (url.pathname === '/insights/world-map') {
+    return loadLocalStatsActionInNativeApp('world-map', {
+      from: url.searchParams.get('from')?.trim() || undefined,
+      to: url.searchParams.get('to')?.trim() || undefined,
+    }, 30_000);
   }
   if (url.pathname === '/history/artists') {
     return loadLocalArtistHistoryInNativeApp({

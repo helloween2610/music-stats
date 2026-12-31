@@ -1,6 +1,7 @@
 import type { Env } from "./index";
 import { bumpVersion } from "./cache";
 import { matchKey, matchPlays } from "./match";
+import { runLibrarySyncSafe } from "./libraryCloud";
 
 const COLUMNS = [
   "title", "artist", "album_artist", "album", "genre", "duration_s", "year", "date_added", "comments",
@@ -56,16 +57,16 @@ export async function librarySyncRequest(env: Env): Promise<SyncRequest> {
   return row ? JSON.parse(row.value) : { status: "idle" };
 }
 
-/** The app's button enqueues one background job; concurrent taps share that job. */
-export async function requestLibrarySync(env: Env) {
+/** The app's button starts one background job; concurrent taps share that job. */
+export async function requestLibrarySync(env: Env, ctx?: ExecutionContext) {
   const next: SyncRequest = { status: "pending", mode: "cloud", job_id: crypto.randomUUID(), requested_at: new Date().toISOString(), phase: "Đang kiểm tra dữ liệu thư viện…" };
   const claim = await env.DB.prepare(`INSERT INTO sync_state (key, value, updated_at) VALUES ('library_request', ?1, datetime('now'))
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
     WHERE json_extract(sync_state.value, '$.status') != 'pending'
        OR sync_state.updated_at < datetime('now', '-15 minutes') RETURNING value`).bind(JSON.stringify(next)).first();
   if (!claim) return librarySyncRequest(env);
-  try { await env.LIBRARY_QUEUE.send({ kind: "library-sync", jobId: next.job_id! }); }
-  catch { await setLibraryRequest(env, { ...next, status: "failed", error: "Chưa gửi được yêu cầu đồng bộ. Hãy thử lại." }); throw new Error("Không gửi được yêu cầu đồng bộ"); }
+  if (ctx) ctx.waitUntil(runLibrarySyncSafe(env, next.job_id!));
+  else await runLibrarySyncSafe(env, next.job_id!);
   return next;
 }
 

@@ -3840,7 +3840,7 @@ final class CloudPlayStore {
                 first_album AS (SELECT MIN(id) id,COUNT(*) items FROM tracks WHERE album_id IS NOT NULL GROUP BY album_id),
                 first_genre AS (SELECT MIN(id) id FROM tracks WHERE genre_id IS NOT NULL GROUP BY genre_id)
                 SELECT (SELECT SUM(plays_to_12_2024) FROM tracks)
-                    +(SELECT COUNT(*) FROM plays WHERE deleted_at IS NULL AND track_id IS NOT NULL AND play_date>=? AND play_date<=?) plays,
+                    +(SELECT COUNT(*) FROM plays p WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date>=? AND p.play_date<=? AND (\(sleepCreditSQL("p")))>=1000) plays,
                   (SELECT COUNT(*) FROM dated) songs,
                   (SELECT COUNT(*) FROM first_artist JOIN dated USING(id)) artists,
                   (SELECT COUNT(*) FROM first_album JOIN dated USING(id) WHERE items>=5) albums,
@@ -3860,39 +3860,40 @@ final class CloudPlayStore {
                 let row = queryRows("""
                     SELECT COUNT(*) plays,COUNT(DISTINCT p.track_id) tracks,
                       COUNT(DISTINCT COALESCE(t.album_artist,t.artist)) artists,
-                      SUM(COALESCE(t.duration_s,0)) listeningSeconds,
-                      (SELECT COUNT(*) FROM plays WHERE deleted_at IS NULL AND track_id IS NOT NULL AND play_date BETWEEN ? AND ?) previousPlays,
-                      (SELECT COUNT(*) FROM plays WHERE deleted_at IS NULL AND track_id IS NOT NULL AND play_date BETWEEN ? AND ?) progressPreviousPlays,
-                      (SELECT SUM(COALESCE(t2.duration_s,0)) FROM plays p2 JOIN tracks t2 ON t2.id=p2.track_id WHERE p2.deleted_at IS NULL AND p2.play_date BETWEEN ? AND ?) previousListeningSeconds,
-                      (SELECT SUM(COALESCE(t2.duration_s,0)) FROM plays p2 JOIN tracks t2 ON t2.id=p2.track_id WHERE p2.deleted_at IS NULL AND p2.play_date BETWEEN ? AND ?) progressPreviousListeningSeconds
+                      COALESCE(SUM(COALESCE(t.duration_s,0)),0) listeningSeconds,
+                      (SELECT COUNT(*) FROM plays p2 WHERE p2.deleted_at IS NULL AND p2.track_id IS NOT NULL AND p2.play_date BETWEEN ? AND ? AND (\(sleepCreditSQL("p2")))>=1000) previousPlays,
+                      (SELECT COUNT(*) FROM plays p3 WHERE p3.deleted_at IS NULL AND p3.track_id IS NOT NULL AND p3.play_date BETWEEN ? AND ? AND (\(sleepCreditSQL("p3")))>=1000) progressPreviousPlays,
+                      (SELECT COALESCE(SUM(COALESCE(t2.duration_s,0)),0) FROM plays p2 JOIN tracks t2 ON t2.id=p2.track_id WHERE p2.deleted_at IS NULL AND p2.play_date BETWEEN ? AND ? AND (\(sleepCreditSQL("p2")))>=1000) previousListeningSeconds,
+                      (SELECT COALESCE(SUM(COALESCE(t2.duration_s,0)),0) FROM plays p2 JOIN tracks t2 ON t2.id=p2.track_id WHERE p2.deleted_at IS NULL AND p2.play_date BETWEEN ? AND ? AND (\(sleepCreditSQL("p2")))>=1000) progressPreviousListeningSeconds
                     FROM plays p JOIN tracks t ON t.id=p.track_id
-                    WHERE p.deleted_at IS NULL AND p.play_date BETWEEN ? AND ?
+                    WHERE p.deleted_at IS NULL AND p.play_date BETWEEN ? AND ? AND (\(sleepCreditSQL("p")))>=1000
                 """, [previousFrom, previousTo, previousFrom, progressPreviousTo, previousFrom, previousTo,
                        previousFrom, progressPreviousTo, from, to]).first ?? [:]
-                let plays = (row["plays"] as? NSNumber)?.intValue ?? 0
-                let rawListeningMs = ((row["listeningSeconds"] as? NSNumber)?.intValue ?? 0) * 1000
+                let plays = (((row["plays"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded() / 1000.0
+                let listeningSeconds = (row["listeningSeconds"] as? NSNumber)?.doubleValue ?? 0
+                let rawListeningMs = Int((listeningSeconds * 1000.0).rounded())
                 let contribution = localBonusMetrics(from: from, to: to).tracks.values.reduce(into: LocalBonusMetric()) {
                     $0.auditMilli += $1.auditMilli; $0.auditDurationMs += $1.auditDurationMs
                     $0.enabledMilli += $1.enabledMilli; $0.enabledDurationMs += $1.enabledDurationMs
                 }
-                let previous = (row["previousPlays"] as? NSNumber)?.intValue ?? 0
-                let progressPrevious = (row["progressPreviousPlays"] as? NSNumber)?.intValue ?? 0
-                func change(_ denominator: Int) -> Any {
-                    denominator == 0 ? NSNull() : (((Double(plays) / Double(denominator) - 1) * 10_000.0).rounded() / 100.0)
+                let previous = (((row["previousPlays"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded() / 1000.0
+                let progressPrevious = (((row["progressPreviousPlays"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded() / 1000.0
+                func change(_ denominator: Double) -> Any {
+                    denominator == 0 ? NSNull() : (((plays / denominator - 1) * 10_000.0).rounded() / 100.0)
                 }
                 return [
                     "from": from, "to": to, "plays": plays,
-                    "rawPlays": Double(plays), "bonusPlays": Double(contribution.auditMilli) / 1000.0,
-                    "effectivePlays": Double(plays) + Double(contribution.enabledMilli) / 1000.0,
+                    "rawPlays": plays, "bonusPlays": Double(contribution.auditMilli) / 1000.0,
+                    "effectivePlays": plays + Double(contribution.enabledMilli) / 1000.0,
                     "rawDurationMs": rawListeningMs, "bonusDurationMs": contribution.auditDurationMs,
                     "effectiveDurationMs": rawListeningMs + contribution.enabledDurationMs,
                     "tracks": (row["tracks"] as? NSNumber)?.intValue ?? 0,
                     "artists": (row["artists"] as? NSNumber)?.intValue ?? 0,
-                    "listeningSeconds": (row["listeningSeconds"] as? NSNumber)?.intValue ?? 0,
+                    "listeningSeconds": Int(listeningSeconds.rounded()),
                     "previousPlays": previous, "change": change(previous),
                     "progressPreviousPlays": progressPrevious,
-                    "previousListeningSeconds": (row["previousListeningSeconds"] as? NSNumber)?.intValue ?? 0,
-                    "progressPreviousListeningSeconds": (row["progressPreviousListeningSeconds"] as? NSNumber)?.intValue ?? 0,
+                    "previousListeningSeconds": Int(((row["previousListeningSeconds"] as? NSNumber)?.doubleValue ?? 0).rounded()),
+                    "progressPreviousListeningSeconds": Int(((row["progressPreviousListeningSeconds"] as? NSNumber)?.doubleValue ?? 0).rounded()),
                     "progressChange": change(progressPrevious),
                 ]
             }
@@ -3902,9 +3903,9 @@ final class CloudPlayStore {
             let yearStats = period("\(year)-01-01", asOf, "\(year - 1)-01-01", "\(year - 1)-12-31", "\(year - 1)-12-31")
             let peak = queryRows("""
                 WITH per_day AS (
-                  SELECT p.play_date,COUNT(*) n,SUM(COALESCE(t.duration_s,0)) listening_seconds
+                  SELECT p.play_date,COUNT(*) n,COALESCE(SUM(COALESCE(t.duration_s,0)),0) listening_seconds
                   FROM plays p JOIN tracks t ON t.id=p.track_id
-                  WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date<? GROUP BY p.play_date
+                  WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date<? AND (\(sleepCreditSQL("p")))>=1000 GROUP BY p.play_date
                 ), weekly AS (
                   SELECT date(play_date,'-'||((CAST(strftime('%w',play_date) AS INTEGER)+6)%7)||' days') period,
                     SUM(n) plays,SUM(listening_seconds) listening_seconds FROM per_day
@@ -3916,11 +3917,11 @@ final class CloudPlayStore {
                   (SELECT MAX(listening_seconds) FROM weekly) weekSeconds,(SELECT MAX(listening_seconds) FROM monthly) monthSeconds
             """, [asOf, monday, weekday, day(monthStartDate), calendar.component(.day, from: date)]).first ?? [:]
             var weekOut = week
-            weekOut["peakProgressPlays"] = (peak["weekPlays"] as? NSNumber)?.intValue ?? 0
-            weekOut["peakProgressListeningSeconds"] = (peak["weekSeconds"] as? NSNumber)?.intValue ?? 0
+            weekOut["peakProgressPlays"] = (((peak["weekPlays"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded() / 1000.0
+            weekOut["peakProgressListeningSeconds"] = Int(((peak["weekSeconds"] as? NSNumber)?.doubleValue ?? 0).rounded())
             var monthOut = month
-            monthOut["peakProgressPlays"] = (peak["monthPlays"] as? NSNumber)?.intValue ?? 0
-            monthOut["peakProgressListeningSeconds"] = (peak["monthSeconds"] as? NSNumber)?.intValue ?? 0
+            monthOut["peakProgressPlays"] = (((peak["monthPlays"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded() / 1000.0
+            monthOut["peakProgressListeningSeconds"] = Int(((peak["monthSeconds"] as? NSNumber)?.doubleValue ?? 0).rounded())
             return ["asOf": asOf, "week": weekOut, "month": monthOut, "year": yearStats, "total": total]
         }
     }
@@ -3944,9 +3945,9 @@ final class CloudPlayStore {
             let raw = queryRows("""
                 WITH per_day AS (
                   SELECT p.play_date,CAST(strftime('%w',p.play_date) AS INTEGER) wd,COUNT(*) n,
-                    SUM(COALESCE(t.duration_s,0)) listening_seconds
+                    COALESCE(SUM(COALESCE(t.duration_s,0)),0) listening_seconds
                   FROM plays p JOIN tracks t ON t.id=p.track_id
-                  WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date>='2024-06-01' GROUP BY p.play_date
+                  WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date>='2024-06-01' AND (\(sleepCreditSQL("p")))>=1000 GROUP BY p.play_date
                 ) SELECT wd,MAX(n) record,
                   SUM(CASE WHEN play_date<? AND n>=3 THEN n ELSE 0 END) historical_plays,
                   SUM(CASE WHEN play_date<? AND n>=3 THEN 1 ELSE 0 END) historical_days,
@@ -3974,8 +3975,8 @@ final class CloudPlayStore {
                 let value = day(offset, from: mondayDate), row = byWeekday[(offset + 1) % 7] ?? [:]
                 let historicalDays = (row["historical_days"] as? NSNumber)?.doubleValue ?? 0
                 let future = value > asOf
-                let rawPlays = future ? 0 : ((row["plays"] as? NSNumber)?.intValue ?? 0)
-                let rawDurationMs = future ? 0 : ((row["listening_seconds"] as? NSNumber)?.intValue ?? 0) * 1000
+                let rawPlays = future ? 0.0 : ((((row["plays"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded() / 1000.0)
+                let rawDurationMs = future ? 0 : Int((((row["listening_seconds"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded())
                 let bonus = bonusByDay[value] ?? [:]
                 let auditMilli = (bonus["auditMilli"] as? NSNumber)?.intValue ?? 0
                 let auditDuration = (bonus["auditDuration"] as? NSNumber)?.intValue ?? 0
@@ -3984,22 +3985,22 @@ final class CloudPlayStore {
                 return [
                     "date": value, "future": future,
                     "plays": future ? NSNull() : rawPlays,
-                    "rawPlays": future ? NSNull() : Double(rawPlays),
+                    "rawPlays": future ? NSNull() : rawPlays,
                     "bonusPlays": future ? NSNull() : Double(auditMilli) / 1000.0,
-                    "effectivePlays": future ? NSNull() : Double(rawPlays) + Double(enabledMilli) / 1000.0,
+                    "effectivePlays": future ? NSNull() : rawPlays + Double(enabledMilli) / 1000.0,
                     "rawDurationMs": future ? NSNull() : rawDurationMs,
                     "bonusDurationMs": future ? NSNull() : auditDuration,
                     "effectiveDurationMs": future ? NSNull() : rawDurationMs + enabledDuration,
-                    "lastWeek": (row["last_week"] as? NSNumber)?.intValue ?? 0,
-                    "record": (row["record"] as? NSNumber)?.intValue ?? 0,
+                    "lastWeek": ((((row["last_week"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded() / 1000.0),
+                    "record": ((((row["record"] as? NSNumber)?.doubleValue ?? 0) * 1000.0).rounded() / 1000.0),
                     "average": historicalDays > 0 ? ((row["historical_plays"] as? NSNumber)?.doubleValue ?? 0) / historicalDays : 0,
                     "averageListeningSeconds": historicalDays > 0 ? ((row["historical_listening_seconds"] as? NSNumber)?.doubleValue ?? 0) / historicalDays : 0,
                 ]
             }
             let hours = queryRows("""
-                SELECT CAST(strftime('%H',COALESCE(completed_at,played_at),'unixepoch','+7 hours') AS INTEGER) k,COUNT(*) plays
-                FROM plays WHERE deleted_at IS NULL AND track_id IS NOT NULL AND play_date=?
-                  AND COALESCE(completed_at,played_at) IS NOT NULL GROUP BY 1 ORDER BY 1
+                SELECT CAST(strftime('%H',COALESCE(p.completed_at,p.played_at),'unixepoch','+7 hours') AS INTEGER) k,COUNT(*) plays
+                FROM plays p WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date=?
+                  AND COALESCE(p.completed_at,p.played_at) IS NOT NULL AND (\(sleepCreditSQL("p")))>=1000 GROUP BY 1 ORDER BY 1
             """, [asOf])
             return ["asOf": asOf, "days": days, "byHour": hours]
         }
@@ -4087,19 +4088,34 @@ final class CloudPlayStore {
                 $0.auditMilli += $1.auditMilli; $0.auditDurationMs += $1.auditDurationMs
                 $0.enabledMilli += $1.enabledMilli; $0.enabledDurationMs += $1.enabledDurationMs
             }
+            let sleepTotals = queryRows("""
+                SELECT COUNT(*) plays,
+                  COALESCE(SUM(COALESCE(t.duration_s,0))*1000,0) duration_ms
+                FROM plays p JOIN tracks t ON t.id=p.track_id
+                WHERE p.deleted_at IS NULL AND p.play_date>=? AND p.play_date<=? AND (\(sleepCreditSQL("p")))>=1000
+            """, [all ? lastfmFrom : range.from, end]).first ?? [:]
+            let baselineRow = all ? (queryRows("""
+                SELECT COALESCE(SUM(plays_to_12_2024),0) plays,
+                  COALESCE(SUM(COALESCE(duration_s,0)*plays_to_12_2024*1000),0) duration_ms
+                FROM tracks
+            """).first ?? [:]) : [:]
+            let sleepAdjustedPlays = ((((baselineRow["plays"] as? NSNumber)?.doubleValue ?? 0) + ((sleepTotals["plays"] as? NSNumber)?.doubleValue ?? 0)) * 1000.0).rounded() / 1000.0
+            let sleepAdjustedDurationMs = Int((((baselineRow["duration_ms"] as? NSNumber)?.doubleValue ?? 0) + ((sleepTotals["duration_ms"] as? NSNumber)?.doubleValue ?? 0)).rounded())
             let rawTotalPlays = (totals["plays"] as? NSNumber)?.doubleValue ?? 0
             let rawTotalDuration = Int((((totals["hours"] as? NSNumber)?.doubleValue ?? 0) * 3_600_000).rounded())
-            totals["rawPlays"] = rawTotalPlays
+            totals["plays"] = sleepAdjustedPlays
+            totals["rawPlays"] = sleepAdjustedPlays
+            totals["hours"] = (Double(sleepAdjustedDurationMs) / 360_000.0).rounded() / 10.0
             totals["bonusPlays"] = Double(totalBonus.auditMilli) / 1000.0
             totals["effectivePlays"] = rawTotalPlays + Double(totalBonus.enabledMilli) / 1000.0
-            totals["rawDurationMs"] = rawTotalDuration
+            totals["rawDurationMs"] = sleepAdjustedDurationMs
             totals["bonusDurationMs"] = totalBonus.auditDurationMs
             totals["effectiveDurationMs"] = rawTotalDuration + totalBonus.enabledDurationMs
             let rawMonths = queryRows("""
                 SELECT substr(p.play_date,1,7) month,COUNT(*) plays,
                   ROUND(SUM(COALESCE(t.duration_s,0))/3600.0,1) hours
                 FROM plays p JOIN tracks t ON t.id=p.track_id
-                WHERE p.deleted_at IS NULL AND p.play_date BETWEEN ? AND ? GROUP BY 1 ORDER BY 1
+                WHERE p.deleted_at IS NULL AND p.play_date BETWEEN ? AND ? AND (\(sleepCreditSQL("p")))>=1000 GROUP BY 1 ORDER BY 1
             """, [seriesFrom, end])
             let months: [[String: Any]] = rawMonths.map { row in
                 guard let month = row["month"] as? String,
@@ -4188,19 +4204,20 @@ final class CloudPlayStore {
             if scope == "week" || scope.range(of: #"^\d{4}-\d{2}$"#, options: .regularExpression) != nil {
                 func grouped(_ expression: String) -> [[String: Any]] {
                     queryRows("""
-                        SELECT \(expression) k,COUNT(*) plays FROM plays
-                        WHERE deleted_at IS NULL AND track_id IS NOT NULL AND play_date BETWEEN ? AND ?
+                        SELECT \(expression) k,COUNT(*) plays FROM plays p
+                        WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date BETWEEN ? AND ?
+                          AND (\(sleepCreditSQL("p")))>=1000
                         GROUP BY 1 ORDER BY 1
                     """, [range.from, end])
                 }
-                result["byDay"] = grouped("play_date")
-                result["byWeekday"] = grouped("CAST(strftime('%w',play_date) AS INTEGER)")
+                result["byDay"] = grouped("p.play_date")
+                result["byWeekday"] = grouped("CAST(strftime('%w',p.play_date) AS INTEGER)")
                 // The canonical snapshot does not need to persist the derived
                 // D1 `hour` column. Rebuild the same Vietnam-local hour from
                 // the canonical completion timestamp so local period charts
                 // remain byte-for-byte equal to the server.
                 result["byHour"] = grouped(
-                    "CAST(strftime('%H',COALESCE(completed_at,played_at),'unixepoch','+7 hours') AS INTEGER)"
+                    "CAST(strftime('%H',COALESCE(p.completed_at,p.played_at),'unixepoch','+7 hours') AS INTEGER)"
                 ).filter { !($0["k"] is NSNull) }
             }
             return result
@@ -4901,10 +4918,2097 @@ final class CloudPlayStore {
                 WHERE deleted_at IS NULL AND track_id=? AND play_date IS NOT NULL AND play_date<>'' AND play_date<=?
                 GROUP BY play_date ORDER BY play_date ASC
             """, [trackID, asOf])
+            let affinityHist = affinityHistoryOnQueue(trackID: trackID, asOf: asOf, lastfmFrom: lastfmFrom)
             return [
                 "track": track, "allTime": allTimeRow, "rating": rating ?? NSNull(),
                 "plays": plays, "months": months, "days": days, "rankHistory": rankHistory,
+                "affinityHistory": affinityHist["history"] ?? [],
             ]
+        }
+    }
+
+    // MARK: - Local All-time Affinity V2 (matches shared/alltime-affinity.ts & server/src/today.ts)
+
+    private struct LocalAffinityEraWindow {
+        let id: String
+        let startDate: String
+        let endDate: String
+        let top10TrackIds: [String]
+        let signatureTrackId: String?
+    }
+
+    private struct LocalAffinityTrackRow {
+        let id: String
+        let title: String
+        let artist: String
+        let album: String?
+        let applePid: String?
+        let durationS: Double
+        let baseline: Double
+        let rankWeight: Double
+        let baselineMonthCredit: Double
+        let baselinePeak: Double
+        let baselineYearCredit: Int
+        let affinityMul: Double
+    }
+
+    private struct LocalAffinityDailyRow {
+        let trackId: String
+        let date: String
+        let wPlays: Double
+        let nonSleep: Int
+        let knownIntent: Int
+        let intent: Int
+    }
+
+    private struct LocalAffinitySnapshotCacheEntry {
+        let changes: Int32
+        let dataVersion: Int
+        let tracks: [LocalAffinityTrackRow]
+        let daily: [LocalAffinityDailyRow]
+    }
+    private var localAffinitySnapshotCache: [String: LocalAffinitySnapshotCacheEntry] = [:]
+    private var cachedConfirmedEras: [LocalAffinityEraWindow] = []
+
+    private func parseConfirmedEras(_ erasJson: String?) -> [LocalAffinityEraWindow] {
+        guard let erasJson, !erasJson.isEmpty,
+              let data = erasJson.data(using: .utf8),
+              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            return cachedConfirmedEras
+        }
+        var parsed: [LocalAffinityEraWindow] = []
+        parsed.reserveCapacity(arr.count)
+        for item in arr {
+            guard let id = item["id"] as? String, !id.isEmpty,
+                  let s = item["s"] as? String, s.count >= 10,
+                  let e = item["e"] as? String, e.count >= 10 else { continue }
+            let t10 = (item["t10"] as? [String]) ?? []
+            let sig = item["sig"] as? String
+            parsed.append(LocalAffinityEraWindow(
+                id: id, startDate: String(s.prefix(10)), endDate: String(e.prefix(10)),
+                top10TrackIds: t10, signatureTrackId: sig
+            ))
+        }
+        if !parsed.isEmpty {
+            cachedConfirmedEras = parsed
+        }
+        return cachedConfirmedEras
+    }
+
+    private func affinityPiecewise(_ x: Double, _ anchors: [(Double, Double)]) -> Double {
+        if x <= anchors[0].0 { return anchors[0].1 }
+        for i in 1..<anchors.count {
+            let (x0, y0) = anchors[i - 1]
+            let (x1, y1) = anchors[i]
+            if x <= x1 {
+                return y0 + ((x - x0) / (x1 - x0)) * (y1 - y0)
+            }
+        }
+        return anchors[anchors.count - 1].1
+    }
+
+    private func affinityLongevityPts(_ months: Double) -> Double {
+        affinityPiecewise(max(0.0, months), [
+            (0, 0), (1, 1), (3, 3), (6, 6), (12, 12), (18, 16), (24, 19), (36, 22), (48, 24), (60, 25),
+        ])
+    }
+
+    private func affinitySpanPts(_ spanMonths: Double) -> Double {
+        affinityPiecewise(max(0.0, spanMonths), [
+            (0, 0), (3, 0.5), (6, 1), (12, 2), (24, 3), (36, 4), (48, 5),
+        ])
+    }
+
+    private func affinityActiveYearsPts(_ qualifiedYears: Int) -> Double {
+        if qualifiedYears <= 1 { return 0 }
+        if qualifiedYears == 2 { return 1 }
+        if qualifiedYears == 3 { return 2 }
+        return 3
+    }
+
+    private func affinityAddDays(_ isoDate: String, _ delta: Int) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let d = formatter.date(from: String(isoDate.prefix(10))),
+              let next = calendar.date(byAdding: .day, value: delta, to: d) else {
+            return String(isoDate.prefix(10))
+        }
+        return formatter.string(from: next)
+    }
+
+    private func affinityDayNumber(_ isoDate: String) -> Int? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let d = formatter.date(from: String(isoDate.prefix(10))) else { return nil }
+        return Int(floor(d.timeIntervalSince1970 / 86_400.0 + 0.5))
+    }
+
+    private func loadAffinitySnapshotOnQueue(
+        asOf: String,
+        lastfmFrom: String
+    ) -> (tracks: [LocalAffinityTrackRow], daily: [LocalAffinityDailyRow]) {
+        let cacheKey = "v2|\(asOf)|\(lastfmFrom)"
+        let currentChanges: Int32 = sqlite.map { sqlite3_total_changes($0) } ?? -1
+        let currentDataVersion = scalar("PRAGMA data_version")
+        if let cached = localAffinitySnapshotCache[cacheKey],
+           cached.changes == currentChanges,
+           cached.dataVersion == currentDataVersion {
+            return (cached.tracks, cached.daily)
+        }
+
+        let trackRows = queryRows("""
+            SELECT id, title, COALESCE(album_artist, artist, '') AS artist, album, apple_pid,
+                   COALESCE(duration_s, 0) AS duration_s,
+                   COALESCE(plays_to_12_2024, 0) AS plays_to_12_2024,
+                   COALESCE(rank_weight_override, rank_weight_custom, rank_weight, 1) AS rank_weight
+            FROM tracks
+            WHERE COALESCE(no_rating, 0) = 0
+              AND COALESCE(title, '') NOT LIKE '%archive%'
+              AND COALESCE(album, '') NOT LIKE '%archive%'
+              AND COALESCE(comments, '') NOT LIKE '%archive%'
+              AND COALESCE(genre, '') NOT LIKE '%NHAC%'
+              AND COALESCE(genre, '') NOT LIKE '%nhạc%'
+              AND COALESCE(genre, '') NOT LIKE '%Nhạc%'
+              AND COALESCE(genre, '') NOT LIKE '%PIANO%'
+        """)
+        let tracks: [LocalAffinityTrackRow] = trackRows.compactMap { row in
+            guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+            let rwRaw = (row["rank_weight"] as? NSNumber)?.doubleValue ?? 1.0
+            let rw = rwRaw.isFinite && rwRaw > 0 ? rwRaw : 1.0
+            let baseline = (row["plays_to_12_2024"] as? NSNumber)?.doubleValue ?? 0.0
+            let durS = (row["duration_s"] as? NSNumber)?.doubleValue ?? 0.0
+            return LocalAffinityTrackRow(
+                id: id,
+                title: row["title"] as? String ?? "",
+                artist: row["artist"] as? String ?? "",
+                album: (row["album"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                applePid: (row["apple_pid"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                durationS: durS,
+                baseline: baseline,
+                rankWeight: rw,
+                baselineMonthCredit: baseline > 0 ? min(12.0, floor(baseline / 15.0)) : 0.0,
+                baselinePeak: baseline > 0 ? min(25.0, floor(baseline / 12.0 + 0.5)) : 0.0,
+                baselineYearCredit: baseline >= 15.0 ? 1 : 0,
+                affinityMul: rw < 1.0 ? (0.6 + 0.4 * rw) : 1.0
+            )
+        }
+
+        // Single-pass SQLite scan over raw canonical plays + sleep/read context + intent (NO bonus/inactivity)
+        let dailyRaw = queryRows("""
+            WITH candidate_plays AS (
+              SELECT p.play_id, p.server_id, p.track_id, p.title, p.artist, p.play_date, p.played_at, p.completed_at,
+                     pe.start_reason AS pe_start_reason, pe.source_position AS pe_source_position
+              FROM plays p
+              LEFT JOIN play_events pe ON pe.event_id = p.play_id
+              WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date <= ?
+            ), observed AS MATERIALIZED (
+              SELECT p.play_id, p.server_id, p.track_id, p.title, p.artist, p.play_date, p.played_at, p.completed_at,
+                     COALESCE(MAX(CASE WHEN o.deleted_at IS NULL THEN json_extract(o.raw_json, '$.start_reason') END), p.pe_start_reason) AS start_reason,
+                     COALESCE(MAX(CASE WHEN o.deleted_at IS NULL THEN json_extract(o.raw_json, '$.source_position') END), p.pe_source_position) AS source_position,
+                     MAX(CASE WHEN o.source='native' AND o.deleted_at IS NULL THEN 1 ELSE 0 END) AS has_native,
+                     MAX(CASE WHEN o.source='lastfm' AND o.deleted_at IS NULL THEN 1 ELSE 0 END) AS has_lastfm,
+                     MAX(CASE WHEN o.deleted_at IS NULL THEN o.lastfm_uts END) AS lastfm_uts
+              FROM candidate_plays p
+              LEFT JOIN play_observations o ON o.play_id = p.play_id
+              GROUP BY p.play_id
+            ), deduped AS (
+              SELECT o.track_id, o.play_date, o.start_reason, o.source_position,
+                     CASE WHEN sp.key IS NOT NULL THEN COALESCE(json_extract(sp.value, '$.mode'), 'sleep') ELSE 'normal' END AS ctx
+              FROM observed o
+              LEFT JOIN settings sp ON sp.key = 'sleep-play:v1:' || COALESCE(o.server_id, o.play_id) AND json_extract(sp.value, '$.revokedAt') IS NULL
+              WHERE NOT (o.has_lastfm = 1 AND o.has_native = 0 AND EXISTS (
+                SELECT 1 FROM observed n
+                WHERE n.has_native = 1
+                  AND n.play_date = o.play_date
+                  AND ((n.lastfm_uts IS NOT NULL AND n.lastfm_uts = COALESCE(o.lastfm_uts, o.played_at))
+                    OR (lower(trim(n.artist)) = lower(trim(o.artist))
+                        AND lower(trim(n.title)) = lower(trim(o.title))
+                        AND ABS(COALESCE(n.played_at, n.completed_at) - COALESCE(o.lastfm_uts, o.played_at, o.completed_at)) <= 180))
+              ))
+            )
+            SELECT track_id, play_date,
+                   SUM(CASE ctx WHEN 'sleep' THEN 0.2 WHEN 'read' THEN 0.5 ELSE 1.0 END) AS weighted_plays,
+                   SUM(CASE WHEN ctx = 'sleep' THEN 0 ELSE 1 END) AS non_sleep_plays,
+                   SUM(CASE WHEN ctx NOT IN ('sleep','read') AND start_reason IS NOT NULL AND trim(start_reason) <> '' THEN 1 ELSE 0 END) AS known_intent_plays,
+                   SUM(CASE WHEN ctx NOT IN ('sleep','read')
+                             AND (start_reason = 'selected_play' OR (start_reason = 'selected_play_from_here' AND COALESCE(CAST(source_position AS INTEGER), 0) > 0))
+                            THEN 1 ELSE 0 END) AS intent_plays
+            FROM deduped
+            GROUP BY track_id, play_date
+            ORDER BY track_id ASC, play_date ASC
+        """, [asOf])
+
+        let daily: [LocalAffinityDailyRow] = dailyRaw.compactMap { r in
+            guard let tid = r["track_id"] as? String, !tid.isEmpty,
+                  let dt = r["play_date"] as? String, dt.count >= 10 else { return nil }
+            return LocalAffinityDailyRow(
+                trackId: tid,
+                date: String(dt.prefix(10)),
+                wPlays: (r["weighted_plays"] as? NSNumber)?.doubleValue ?? 0.0,
+                nonSleep: (r["non_sleep_plays"] as? NSNumber)?.intValue ?? 0,
+                knownIntent: (r["known_intent_plays"] as? NSNumber)?.intValue ?? 0,
+                intent: (r["intent_plays"] as? NSNumber)?.intValue ?? 0
+            )
+        }
+
+        if localAffinitySnapshotCache.count >= 8 {
+            localAffinitySnapshotCache.removeAll(keepingCapacity: true)
+        }
+        localAffinitySnapshotCache[cacheKey] = LocalAffinitySnapshotCacheEntry(
+            changes: currentChanges, dataVersion: currentDataVersion, tracks: tracks, daily: daily
+        )
+        return (tracks, daily)
+    }
+
+    func localCurrentAffinity(asOf: String) -> [String: Any] {
+        localQueue.sync {
+            let fromDate = affinityAddDays(asOf, -89)
+            guard sqlite != nil else {
+                return [
+                    "schemaVersion": 1, "asOf": asOf, "from": fromDate, "to": asOf,
+                    "earliestDataDate": "2024-04-01", "rows": [],
+                ]
+            }
+            let rows = queryRows("""
+                WITH candidate_plays AS (
+                  SELECT p.play_id, p.server_id, p.track_id, p.title, p.artist, p.album,
+                         p.play_date, p.played_at, p.completed_at,
+                         pe.start_reason AS pe_start_reason, pe.source_position AS pe_source_position
+                  FROM plays p
+                  LEFT JOIN play_events pe ON pe.event_id = p.play_id
+                  WHERE p.deleted_at IS NULL AND p.play_date >= ? AND p.play_date <= ?
+                ), observed AS MATERIALIZED (
+                  SELECT p.play_id, p.server_id, p.track_id, p.title, p.artist, p.album,
+                         p.play_date, p.played_at, p.completed_at,
+                         COALESCE(MAX(CASE WHEN o.deleted_at IS NULL THEN json_extract(o.raw_json, '$.start_reason') END), p.pe_start_reason) AS start_reason,
+                         COALESCE(MAX(CASE WHEN o.deleted_at IS NULL THEN json_extract(o.raw_json, '$.source_position') END), p.pe_source_position) AS source_position,
+                         MAX(CASE WHEN o.source='native' AND o.deleted_at IS NULL THEN 1 ELSE 0 END) AS has_native,
+                         MAX(CASE WHEN o.source='lastfm' AND o.deleted_at IS NULL THEN 1 ELSE 0 END) AS has_lastfm,
+                         MAX(CASE WHEN o.deleted_at IS NULL THEN o.source END) AS any_source,
+                         MAX(CASE WHEN o.deleted_at IS NULL THEN o.lastfm_uts END) AS lastfm_uts
+                  FROM candidate_plays p
+                  LEFT JOIN play_observations o ON o.play_id = p.play_id
+                  GROUP BY p.play_id
+                )
+                SELECT COALESCE(o.server_id, o.play_id) AS id,
+                       o.track_id,
+                       CASE WHEN o.has_native = 1 THEN 'native'
+                            WHEN o.has_lastfm = 1 THEN 'lastfm'
+                            ELSE COALESCE(o.any_source, 'native') END AS source,
+                       o.played_at, o.completed_at, o.play_date,
+                       o.start_reason, o.source_position,
+                       COALESCE(t.title, o.title) AS track_title,
+                       COALESCE(t.album_artist, t.artist, o.artist) AS track_artist,
+                       COALESCE(t.album, o.album) AS track_album,
+                       t.apple_pid,
+                       COALESCE(t.duration_s, 0) AS duration_s,
+                       COALESCE(t.rank_weight_override, t.rank_weight_custom, t.rank_weight, 1) AS rank_weight,
+                       CASE WHEN sp.key IS NOT NULL THEN COALESCE(json_extract(sp.value, '$.mode'), 'sleep') ELSE 'normal' END AS listening_context
+                FROM observed o
+                LEFT JOIN tracks t ON t.id = o.track_id
+                LEFT JOIN settings sp ON sp.key = 'sleep-play:v1:' || COALESCE(o.server_id, o.play_id) AND json_extract(sp.value, '$.revokedAt') IS NULL
+                WHERE NOT (o.has_lastfm = 1 AND o.has_native = 0 AND EXISTS (
+                  SELECT 1 FROM observed n
+                  WHERE n.has_native = 1
+                    AND ((n.lastfm_uts IS NOT NULL AND n.lastfm_uts = COALESCE(o.lastfm_uts, o.played_at))
+                      OR (lower(trim(n.artist)) = lower(trim(o.artist))
+                          AND lower(trim(n.title)) = lower(trim(o.title))
+                          AND ABS(COALESCE(n.played_at, n.completed_at) - COALESCE(o.lastfm_uts, o.played_at, o.completed_at)) <= 180))
+                ))
+                ORDER BY o.play_date DESC, COALESCE(o.completed_at, o.played_at) DESC, o.play_id DESC
+                LIMIT 25000
+            """, [fromDate, asOf])
+            return [
+                "schemaVersion": 1,
+                "asOf": asOf,
+                "from": fromDate,
+                "to": asOf,
+                "earliestDataDate": "2024-04-01",
+                "rows": rows,
+            ]
+        }
+    }
+
+    func localAllTimeAffinity(asOf: String, lastfmFrom: String, erasJson: String? = nil) -> [String: Any] {
+        localQueue.sync {
+            allTimeAffinityOnQueue(asOf: asOf, lastfmFrom: lastfmFrom, erasJson: erasJson)
+        }
+    }
+
+    private func allTimeAffinityOnQueue(asOf: String, lastfmFrom: String, erasJson: String? = nil) -> [String: Any] {
+        guard sqlite != nil else {
+            return ["schemaVersion": 3, "asOf": asOf, "previousAsOf": asOf, "totalEligible": 0, "items": []]
+        }
+        let monthStart = "\(String(asOf.prefix(7)))-01"
+        let prevMonthEnd = affinityAddDays(monthStart, -1)
+        let eraWindows = parseConfirmedEras(erasJson)
+
+        let (tracks, daily) = loadAffinitySnapshotOnQueue(asOf: asOf, lastfmFrom: lastfmFrom)
+
+        func round1(_ v: Double) -> Double { floor(v * 10.0 + 0.5) / 10.0 }
+        func clamp01(_ v: Double) -> Double { v < 0 ? 0 : (v > 1 ? 1 : v) }
+        func fmt1(_ v: Double) -> String {
+            let r = round1(v)
+            return r.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(r)) : String(format: "%.1f", r)
+        }
+        let logPlayCap = log1p(150.0)
+        let logMinCap = log1p(900.0)
+        let logPeakCap = log1p(60.0)
+        let logIntentPlayCap = log1p(30.0)
+
+        struct ScoredItem {
+            let track: LocalAffinityTrackRow
+            let effectivePlays: Double
+            let effectiveHours: Double
+            let activeMonths: Int
+            let activeYears: Int
+            let qualifiedYears: Int
+            let spanMonths: Int
+            let maxMonthPlays: Double
+            let top3MonthPlays: [Double]
+            let gapReturns: Int
+            let maxConsecutiveMonths: Int
+            let plays30d: Double
+            let plays90d: Double
+            let daysSinceLastPlay: Int
+            let lastPlayDate: String?
+            let intentPlays: Int
+            let intentDays: Int
+            let intentMonths: Int
+            let intentCoverage: Double
+            let activeEraCount: Int
+            let top10EraCount: Int
+            let hasSignatureSong: Bool
+            let isCompanion: Bool
+            let displayScore: Double
+            let components: [(key: String, label: String, weight: Int, value: Double, contribution: Double, detail: String)]
+        }
+
+        struct TrackAgg {
+            var weightedSince: Double = 0
+            var monthWeighted: [String: Double] = [:]
+            var activeMonths: Set<Int> = []
+            var yearMonths: [String: Set<String>] = [:]
+            var lastNonSleepDay: Int? = nil
+            var lastNonSleepDate: String? = nil
+            var rediscoveryReturns: Int = 0
+            var plays30d: Double = 0
+            var plays90d: Double = 0
+            var intentPlays: Int = 0
+            var intentDays: Int = 0
+            var intentMonths: Set<String> = []
+            var knownIntentPlays: Int = 0
+            var eraPlays: [String: (plays: Int, days: Int)] = [:]
+        }
+
+        func rankSnapshot(cutoffDate: String) -> [ScoredItem] {
+            let cutoff90d = affinityAddDays(cutoffDate, -89)
+            let cutoff30d = affinityAddDays(cutoffDate, -29)
+            let refDay = affinityDayNumber(cutoffDate)
+            let eligibleEras = eraWindows.filter { $0.startDate <= cutoffDate }
+
+            var aggByTrack: [String: TrackAgg] = [:]
+            for r in daily {
+                if r.date > cutoffDate { continue }
+                var agg = aggByTrack[r.trackId] ?? TrackAgg()
+                let ym = String(r.date.prefix(7))
+                if r.wPlays > 0 {
+                    agg.monthWeighted[ym, default: 0] += r.wPlays
+                    if r.date >= lastfmFrom { agg.weightedSince += r.wPlays }
+                    if r.date >= cutoff90d { agg.plays90d += r.wPlays }
+                    if r.date >= cutoff30d { agg.plays30d += r.wPlays }
+                }
+                if r.nonSleep > 0 {
+                    if let y = Int(ym.prefix(4)), let m = Int(ym.suffix(2)) {
+                        agg.activeMonths.insert(y * 12 + (m - 1))
+                        let yr = String(ym.prefix(4))
+                        agg.yearMonths[yr, default: []].insert(ym)
+                    }
+                    if let dNum = affinityDayNumber(r.date) {
+                        if let prev = agg.lastNonSleepDay, dNum - prev >= 90 {
+                            agg.rediscoveryReturns += 1
+                        }
+                        agg.lastNonSleepDay = dNum
+                        agg.lastNonSleepDate = r.date
+                    }
+                    for era in eligibleEras {
+                        if r.date >= era.startDate && r.date <= era.endDate {
+                            var ep = agg.eraPlays[era.id] ?? (0, 0)
+                            ep.plays += r.nonSleep
+                            ep.days += 1
+                            agg.eraPlays[era.id] = ep
+                        }
+                    }
+                }
+                if r.knownIntent > 0 { agg.knownIntentPlays += r.knownIntent }
+                if r.intent > 0 {
+                    agg.intentPlays += r.intent
+                    agg.intentDays += 1
+                    agg.intentMonths.insert(ym)
+                }
+                aggByTrack[r.trackId] = agg
+            }
+
+            var top10CountByTrack: [String: Int] = [:]
+            var sigTracks: Set<String> = []
+            for era in eligibleEras {
+                for tid in era.top10TrackIds { top10CountByTrack[tid, default: 0] += 1 }
+                if let sig = era.signatureTrackId, !sig.isEmpty { sigTracks.insert(sig) }
+            }
+
+            struct Candidate {
+                let track: LocalAffinityTrackRow
+                let effectivePlays: Double
+                let effectiveHours: Double
+                let activeMonths: Int
+                let activeYears: Int
+                let qualifiedYears: Int
+                let spanMonths: Int
+                let top3: [Double]
+                let gapReturns: Int
+                let maxConsec: Int
+                let plays30d: Double
+                let plays90d: Double
+                let daysSinceLastPlay: Int
+                let lastPlayDate: String?
+                let intentPlays: Int
+                let intentDays: Int
+                let intentMonths: Int
+                let knownIntentPlays: Int
+                let activeEraCount: Int
+                let top10EraCount: Int
+                let hasSignatureSong: Bool
+                let obsIntent: Double
+                let coverage: Double
+            }
+
+            var eligible: [Candidate] = []
+            eligible.reserveCapacity(tracks.count)
+            var refSum = 0.0
+            var refCount = 0
+
+            for t in tracks {
+                let agg = aggByTrack[t.id]
+                let effPlays = t.baseline + (agg?.weightedSince ?? 0)
+                if effPlays < 5.0 { continue }
+                let effHours = (effPlays * t.durationS) / 3600.0
+                let sortedMonths = (agg?.activeMonths ?? []).sorted()
+                let rawSpan = sortedMonths.count >= 2 ? (sortedMonths.last! - sortedMonths.first!) : 0
+                var maxConsec = sortedMonths.isEmpty ? 0 : 1
+                var curRun = maxConsec
+                if sortedMonths.count > 1 {
+                    for i in 1..<sortedMonths.count {
+                        if sortedMonths[i] == sortedMonths[i - 1] + 1 {
+                            curRun += 1
+                            if curRun > maxConsec { maxConsec = curRun }
+                        } else {
+                            curRun = 1
+                        }
+                    }
+                }
+                var qYears = t.baselineYearCredit
+                if let ymMap = agg?.yearMonths {
+                    for s in ymMap.values where s.count >= 3 { qYears += 1 }
+                }
+                let monthVals = (agg?.monthWeighted.values.sorted(by: >)) ?? []
+                let top3 = [
+                    monthVals.count > 0 ? monthVals[0] : 0.0,
+                    monthVals.count > 1 ? monthVals[1] : 0.0,
+                    monthVals.count > 2 ? monthVals[2] : 0.0,
+                ]
+                var activeEraCount = 0
+                if let epMap = agg?.eraPlays {
+                    for ep in epMap.values where ep.plays >= 3 && ep.days >= 2 {
+                        activeEraCount += 1
+                    }
+                }
+                let daysSince: Int
+                if let ldDay = agg?.lastNonSleepDay, let refDay {
+                    daysSince = max(0, refDay - ldDay)
+                } else {
+                    daysSince = 9999
+                }
+                let iPlays = agg?.intentPlays ?? 0
+                let iDays = agg?.intentDays ?? 0
+                let iMonths = agg?.intentMonths.count ?? 0
+                let knownIntent = agg?.knownIntentPlays ?? 0
+                let coverage = clamp01(Double(knownIntent) / effPlays)
+                let obsIntent =
+                    3.0 * clamp01(log1p(Double(iPlays)) / logIntentPlayCap) +
+                    3.0 * clamp01(Double(iDays) / 20.0) +
+                    4.0 * clamp01(Double(iMonths) / 12.0)
+                if coverage >= 0.5 {
+                    refSum += obsIntent
+                    refCount += 1
+                }
+
+                eligible.append(Candidate(
+                    track: t, effectivePlays: effPlays, effectiveHours: effHours,
+                    activeMonths: sortedMonths.count, activeYears: agg?.yearMonths.count ?? 0,
+                    qualifiedYears: qYears, spanMonths: rawSpan + Int(t.baselineMonthCredit),
+                    top3: top3, gapReturns: agg?.rediscoveryReturns ?? 0, maxConsec: maxConsec,
+                    plays30d: agg?.plays30d ?? 0, plays90d: agg?.plays90d ?? 0,
+                    daysSinceLastPlay: daysSince, lastPlayDate: agg?.lastNonSleepDate,
+                    intentPlays: iPlays, intentDays: iDays, intentMonths: iMonths,
+                    knownIntentPlays: knownIntent, activeEraCount: activeEraCount,
+                    top10EraCount: top10CountByTrack[t.id] ?? 0, hasSignatureSong: sigTracks.contains(t.id),
+                    obsIntent: obsIntent, coverage: coverage
+                ))
+            }
+
+            guard !eligible.isEmpty else { return [] }
+            let refIntent = refCount >= 5 ? (refSum / Double(refCount)) : 3.5
+
+            var out: [ScoredItem] = []
+            out.reserveCapacity(eligible.count)
+            for it in eligible {
+                let t = it.track
+                let isCompanion = t.rankWeight < 1.0
+                let playScore = clamp01(log1p(it.effectivePlays) / logPlayCap)
+                let timeScore = clamp01(log1p(it.effectiveHours * 60.0) / logMinCap)
+                let accVal = clamp01(0.7 * max(playScore, timeScore) + 0.3 * min(playScore, timeScore))
+                let accContrib = round1(accVal * 30.0)
+
+                let effMonths = Double(it.activeMonths) + t.baselineMonthCredit
+                let lonPts = affinityLongevityPts(effMonths)
+                let lonVal = clamp01(lonPts / 25.0)
+                let lonContrib = round1(lonPts)
+
+                let wPeak = 0.5 * it.top3[0] + 0.3 * it.top3[1] + 0.2 * it.top3[2]
+                let usedBaselinePeak = t.baselinePeak > wPeak
+                let peakBase = max(wPeak, t.baselinePeak)
+                let peakVal = clamp01(log1p(peakBase) / logPeakCap)
+                let peakContrib = round1(peakVal * 10.0)
+
+                let spanPts = affinitySpanPts(Double(it.spanMonths))
+                let yearsPts = affinityActiveYearsPts(it.qualifiedYears)
+                let redPts = it.maxConsec >= 12 ? 2.0 : Double(min(2, it.gapReturns))
+                let loyaltyPts = min(10.0, spanPts + yearsPts + redPts)
+                let loyaltyVal = clamp01(loyaltyPts / 10.0)
+                let loyaltyContrib = round1(loyaltyPts)
+
+                let adjIntent = it.coverage * it.obsIntent + (1.0 - it.coverage) * refIntent
+                let intentVal = clamp01(adjIntent / 10.0)
+                let intentContrib = round1(adjIntent)
+
+                let eraPts =
+                    7.0 * clamp01(Double(it.activeEraCount) / 8.0) +
+                    2.0 * clamp01(Double(it.top10EraCount) / 3.0) +
+                    (it.hasSignatureSong ? 1.0 : 0.0)
+                let eraVal = clamp01(eraPts / 10.0)
+                let eraContrib = round1(eraPts)
+
+                let recency = it.daysSinceLastPlay >= 0 ? exp(-Double(it.daysSinceLastPlay) / 90.0) : 0.0
+                let pulseVal = clamp01(0.6 * clamp01(it.plays90d / 12.0) + 0.4 * recency * clamp01(it.plays90d / 3.0))
+                let pulseContrib = round1(pulseVal * 5.0)
+
+                let rawScore = accContrib + lonContrib + peakContrib + loyaltyContrib + intentContrib + eraContrib + pulseContrib
+                let displayScore = round1(max(0.0, min(100.0, rawScore * t.affinityMul)))
+
+                let bmcInt = Int(t.baselineMonthCredit)
+                let covPct = Int(floor(it.coverage * 100.0 + 0.5))
+                let eraDetail: String
+                if it.activeEraCount > 0 {
+                    var parts = ["\(it.activeEraCount) kỷ nguyên (≥3x/≥2d)"]
+                    if it.top10EraCount > 0 { parts.append("Top 10: \(it.top10EraCount)") }
+                    if it.hasSignatureSong { parts.append("Bài tiêu biểu") }
+                    eraDetail = parts.joined(separator: " · ")
+                } else {
+                    eraDetail = "Chưa đủ điều kiện (≥3 lượt trên ≥2 ngày trong kỷ nguyên đã xác nhận)"
+                }
+
+                let components: [(key: String, label: String, weight: Int, value: Double, contribution: Double, detail: String)] = [
+                    ("accumulation", "Tích lũy", 30, accVal, accContrib,
+                     "\(fmt1(it.effectivePlays)) lượt thực · \(fmt1(it.effectiveHours))h nghe (mốc 150x / 15h)"),
+                    ("longevity", "Độ bền", 25, lonVal, lonContrib,
+                     bmcInt > 0
+                        ? "\(it.activeMonths) tháng ghi nhận + \(bmcInt) tháng nền (\(Int(t.baseline))x) · trần 60 tháng"
+                        : "\(it.activeMonths) tháng khác nhau có nghe (đạt tối đa ở 60 tháng)"),
+                    ("peak", "Độ đỉnh", 10, peakVal, peakContrib,
+                     (!usedBaselinePeak && it.top3[0] > 0)
+                        ? "Top 3 tháng: \(fmt1(it.top3[0])) / \(fmt1(it.top3[1])) / \(fmt1(it.top3[2])) → \(fmt1(wPeak))x"
+                        : "Ước tính từ mốc nền (giới hạn): ~\(Int(t.baselinePeak)) lượt/tháng"),
+                    ("revisit", "Gắn bó", 10, loyaltyVal, loyaltyContrib,
+                     "Khoảng \(it.spanMonths) tháng · \(it.qualifiedYears) năm đủ chuẩn (≥3t/năm) · \(it.maxConsec >= 12 ? "chuỗi \(it.maxConsec)t liên tiếp" : "\(it.gapReturns) lần quay lại (≥90d)")"),
+                    ("intent", "Chủ động", 10, intentVal, intentContrib,
+                     covPct >= 5
+                        ? "\(it.intentPlays) lượt · \(it.intentDays) ngày · \(it.intentMonths) tháng chủ động (độ phủ \(covPct)%)"
+                        : "Chưa có dữ liệu nguồn phát → dùng mốc trung tính (\(fmt1(refIntent))/10)"),
+                    ("era", "Xuyên kỷ nguyên", 10, eraVal, eraContrib, eraDetail),
+                    ("pulse", "Nhịp hiện tại", 5, pulseVal, pulseContrib,
+                     it.daysSinceLastPlay == 0
+                        ? "Nghe hôm nay · 90 ngày: \(fmt1(it.plays90d))x"
+                        : (it.daysSinceLastPlay < 9999
+                            ? "Cách \(it.daysSinceLastPlay) ngày · 90 ngày: \(fmt1(it.plays90d))x"
+                            : "Chỉ có lượt nền trước khi theo dõi")),
+                ]
+
+                out.append(ScoredItem(
+                    track: t, effectivePlays: it.effectivePlays, effectiveHours: it.effectiveHours,
+                    activeMonths: it.activeMonths, activeYears: it.activeYears,
+                    qualifiedYears: it.qualifiedYears, spanMonths: it.spanMonths,
+                    maxMonthPlays: it.top3[0], top3MonthPlays: it.top3,
+                    gapReturns: it.gapReturns, maxConsecutiveMonths: it.maxConsec,
+                    plays30d: it.plays30d, plays90d: it.plays90d,
+                    daysSinceLastPlay: it.daysSinceLastPlay, lastPlayDate: it.lastPlayDate,
+                    intentPlays: it.intentPlays, intentDays: it.intentDays,
+                    intentMonths: it.intentMonths, intentCoverage: it.coverage,
+                    activeEraCount: it.activeEraCount, top10EraCount: it.top10EraCount,
+                    hasSignatureSong: it.hasSignatureSong, isCompanion: isCompanion,
+                    displayScore: displayScore, components: components
+                ))
+            }
+
+            out.sort { a, b in
+                if a.displayScore != b.displayScore { return a.displayScore > b.displayScore }
+                if a.effectivePlays != b.effectivePlays { return a.effectivePlays > b.effectivePlays }
+                if a.effectiveHours != b.effectiveHours { return a.effectiveHours > b.effectiveHours }
+                return a.track.id < b.track.id
+            }
+            return out
+        }
+
+        let ranked = rankSnapshot(cutoffDate: asOf)
+        let prevRanked = rankSnapshot(cutoffDate: prevMonthEnd)
+        var prevByTrack: [String: (item: ScoredItem, rank: Int)] = [:]
+        prevByTrack.reserveCapacity(prevRanked.count)
+        for (idx, item) in prevRanked.enumerated() {
+            prevByTrack[item.track.id] = (item, idx + 1)
+        }
+
+        let top50: [[String: Any]] = ranked.prefix(50).map { item in
+            let prevEntry = prevByTrack[item.track.id]
+            let prevCompMap: [String: Double] = prevEntry.map { entry in
+                Dictionary(uniqueKeysWithValues: entry.item.components.map { ($0.key, $0.contribution) })
+            } ?? [:]
+
+            let compDicts: [[String: Any]] = item.components.map { c in
+                var d: [String: Any] = [
+                    "key": c.key, "label": c.label, "weight": c.weight,
+                    "value": c.value, "contribution": c.contribution, "detail": c.detail,
+                ]
+                if let pVal = prevCompMap[c.key] {
+                    d["contributionDelta"] = round1(c.contribution - pVal)
+                } else {
+                    d["contributionDelta"] = NSNull()
+                }
+                return d
+            }
+
+            var dict: [String: Any] = [
+                "trackId": item.track.id,
+                "title": item.track.title,
+                "artist": item.track.artist,
+                "album": item.track.album ?? NSNull(),
+                "persistentId": item.track.applePid ?? NSNull(),
+                "durationSeconds": item.track.durationS,
+                "baselinePlays": item.track.baseline,
+                "effectivePlays": item.effectivePlays,
+                "effectiveHours": item.effectiveHours,
+                "activeMonths": item.activeMonths,
+                "activeYears": item.activeYears,
+                "qualifiedYears": item.qualifiedYears,
+                "spanMonths": item.spanMonths,
+                "maxMonthPlays": item.maxMonthPlays,
+                "top3MonthPlays": item.top3MonthPlays,
+                "gapReturns": item.gapReturns,
+                "maxConsecutiveMonths": item.maxConsecutiveMonths,
+                "plays30d": item.plays30d,
+                "plays90d": item.plays90d,
+                "daysSinceLastPlay": item.daysSinceLastPlay,
+                "lastPlayDate": item.lastPlayDate ?? NSNull(),
+                "rankWeight": item.track.rankWeight,
+                "isCompanion": item.isCompanion,
+                "intentPlays": item.intentPlays,
+                "intentDays": item.intentDays,
+                "intentMonths": item.intentMonths,
+                "intentCoverage": item.intentCoverage,
+                "activeEraCount": item.activeEraCount,
+                "top10EraCount": item.top10EraCount,
+                "hasSignatureSong": item.hasSignatureSong,
+                "displayScore": item.displayScore,
+                "components": compDicts,
+            ]
+            if let prevEntry {
+                dict["scoreDelta"] = round1(item.displayScore - prevEntry.item.displayScore)
+                dict["prevRank"] = prevEntry.rank
+            } else {
+                dict["scoreDelta"] = NSNull()
+                dict["prevRank"] = NSNull()
+            }
+            return dict
+        }
+
+        return [
+            "schemaVersion": 3,
+            "asOf": asOf,
+            "previousAsOf": prevMonthEnd,
+            "totalEligible": ranked.count,
+            "items": top50,
+        ]
+    }
+
+    func localAffinityHistory(trackID: String, asOf: String, lastfmFrom: String, erasJson: String? = nil) -> [String: Any] {
+        localQueue.sync {
+            affinityHistoryOnQueue(trackID: trackID, asOf: asOf, lastfmFrom: lastfmFrom, erasJson: erasJson)
+        }
+    }
+
+    private func affinityHistoryOnQueue(trackID: String, asOf: String, lastfmFrom: String, erasJson: String? = nil) -> [String: Any] {
+        guard sqlite != nil, !trackID.isEmpty else {
+            return ["schemaVersion": 2, "trackId": trackID, "asOf": asOf, "currentRank": NSNull(), "currentScore": NSNull(), "history": []]
+        }
+        let eraWindows = parseConfirmedEras(erasJson)
+        let (tracks, daily) = loadAffinitySnapshotOnQueue(asOf: asOf, lastfmFrom: lastfmFrom)
+
+        guard let targetMeta = tracks.first(where: { $0.id == trackID }) else {
+            return ["schemaVersion": 2, "trackId": trackID, "asOf": asOf, "currentRank": NSNull(), "currentScore": NSNull(), "history": []]
+        }
+
+        var byYm: [String: [LocalAffinityDailyRow]] = [:]
+        var targetFirstYm: String? = nil
+        for r in daily {
+            let ym = String(r.date.prefix(7))
+            if r.trackId == trackID, (targetFirstYm == nil || ym < targetFirstYm!) {
+                targetFirstYm = ym
+            }
+            byYm[ym, default: []].append(r)
+        }
+
+        let endYm = String(asOf.prefix(7))
+        let ey = Int(endYm.prefix(4)) ?? 2026
+        let em = Int(endYm.suffix(2)) ?? 12
+        var allYms: [String] = []
+        var y = 2024, m = 5
+        while y < ey || (y == ey && m <= em) {
+            allYms.append(String(format: "%04d-%02d", y, m))
+            m += 1
+            if m > 12 { m = 1; y += 1 }
+        }
+
+        let evalStartYm: String
+        if targetMeta.baseline > 0 {
+            evalStartYm = "2024-12"
+        } else if let tf = targetFirstYm, tf > "2024-12" {
+            evalStartYm = tf
+        } else {
+            evalStartYm = "2024-12"
+        }
+
+        struct RunningAgg {
+            var weightedSince: Double = 0
+            var monthWeighted: [Int: Double] = [:]
+            var top1: Double = 0
+            var top2: Double = 0
+            var top3: Double = 0
+            var activeMonths: Int = 0
+            var firstYmIdx: Int = -1
+            var lastYmIdx: Int = -1
+            var curConsec: Int = 0
+            var maxConsec: Int = 0
+            var yearMonths: [String: Int] = [:]
+            var lastNonSleepDay: Int? = nil
+            var rediscoveryReturns: Int = 0
+            var intentPlays: Int = 0
+            var intentDays: Int = 0
+            var intentMonths: Int = 0
+            var lastIntentYm: String = ""
+            var knownIntentPlays: Int = 0
+            var eraPlays: [String: (plays: Int, days: Int)] = [:]
+        }
+
+        var running: [String: RunningAgg] = [:]
+        running.reserveCapacity(tracks.count)
+        var history: [[String: Any]] = []
+        func round1(_ v: Double) -> Double { floor(v * 10.0 + 0.5) / 10.0 }
+        func clamp01(_ v: Double) -> Double { v < 0 ? 0 : (v > 1 ? 1 : v) }
+        let logPlayCap = log1p(150.0)
+        let logMinCap = log1p(900.0)
+        let logPeakCap = log1p(60.0)
+        let logIntentPlayCap = log1p(30.0)
+
+        for ym in allYms {
+            let yr = Int(ym.prefix(4)) ?? 2024
+            let mo = Int(ym.suffix(2)) ?? 1
+            let idx = yr * 12 + (mo - 1)
+            let yearStr = String(ym.prefix(4))
+            let monthEnd = ym == endYm ? asOf : "\(ym)-31"
+            let refDay = affinityDayNumber(ym == endYm ? asOf : "\(ym)-28")
+
+            if let bucket = byYm[ym] {
+                var monthWeightedDelta: [String: Double] = [:]
+                var monthHasNonSleep: Set<String> = []
+                for row in bucket {
+                    var agg = running[row.trackId] ?? RunningAgg()
+                    if row.wPlays > 0 {
+                        monthWeightedDelta[row.trackId, default: 0] += row.wPlays
+                        if row.date >= lastfmFrom { agg.weightedSince += row.wPlays }
+                    }
+                    if row.nonSleep > 0 {
+                        monthHasNonSleep.insert(row.trackId)
+                        if let dNum = affinityDayNumber(row.date) {
+                            if let prev = agg.lastNonSleepDay, dNum - prev >= 90 {
+                                agg.rediscoveryReturns += 1
+                            }
+                            agg.lastNonSleepDay = dNum
+                        }
+                        for era in eraWindows {
+                            if row.date >= era.startDate && row.date <= era.endDate {
+                                var ep = agg.eraPlays[era.id] ?? (0, 0)
+                                ep.plays += row.nonSleep
+                                ep.days += 1
+                                agg.eraPlays[era.id] = ep
+                            }
+                        }
+                    }
+                    if row.knownIntent > 0 { agg.knownIntentPlays += row.knownIntent }
+                    if row.intent > 0 {
+                        agg.intentPlays += row.intent
+                        agg.intentDays += 1
+                        if agg.lastIntentYm != ym {
+                            agg.intentMonths += 1
+                            agg.lastIntentYm = ym
+                        }
+                    }
+                    running[row.trackId] = agg
+                }
+
+                for (tid, wSum) in monthWeightedDelta {
+                    var agg = running[tid]!
+                    agg.monthWeighted[idx] = wSum
+                    if wSum >= agg.top1 { agg.top3 = agg.top2; agg.top2 = agg.top1; agg.top1 = wSum }
+                    else if wSum >= agg.top2 { agg.top3 = agg.top2; agg.top2 = wSum }
+                    else if wSum > agg.top3 { agg.top3 = wSum }
+                    running[tid] = agg
+                }
+                for tid in monthHasNonSleep {
+                    var agg = running[tid]!
+                    agg.activeMonths += 1
+                    if agg.firstYmIdx < 0 { agg.firstYmIdx = idx }
+                    if agg.lastYmIdx >= 0 && idx == agg.lastYmIdx + 1 { agg.curConsec += 1 }
+                    else { agg.curConsec = 1 }
+                    if agg.curConsec > agg.maxConsec { agg.maxConsec = agg.curConsec }
+                    agg.lastYmIdx = idx
+                    agg.yearMonths[yearStr, default: 0] += 1
+                    running[tid] = agg
+                }
+            }
+
+            if ym < evalStartYm { continue }
+
+            let eligibleEras = eraWindows.filter { $0.startDate <= monthEnd }
+            var top10CountByTrack: [String: Int] = [:]
+            var sigTracks: Set<String> = []
+            for era in eligibleEras {
+                for tid in era.top10TrackIds { top10CountByTrack[tid, default: 0] += 1 }
+                if let sig = era.signatureTrackId, !sig.isEmpty { sigTracks.insert(sig) }
+            }
+
+            var refSum = 0.0
+            var refCount = 0
+            for t in tracks {
+                let agg = running[t.id]
+                let effPlays = t.baseline + (agg?.weightedSince ?? 0)
+                if effPlays < 5.0 { continue }
+                let cov = clamp01(Double(agg?.knownIntentPlays ?? 0) / effPlays)
+                if cov >= 0.5 {
+                    let obs =
+                        3.0 * clamp01(log1p(Double(agg?.intentPlays ?? 0)) / logIntentPlayCap) +
+                        3.0 * clamp01(Double(agg?.intentDays ?? 0) / 20.0) +
+                        4.0 * clamp01(Double(agg?.intentMonths ?? 0) / 12.0)
+                    refSum += obs
+                    refCount += 1
+                }
+            }
+            let refIntent = refCount >= 5 ? (refSum / Double(refCount)) : 3.5
+
+            func scoreOf(_ t: LocalAffinityTrackRow) -> (score: Double, effPlays: Double, effHours: Double)? {
+                let agg = running[t.id]
+                let effPlays = t.baseline + (agg?.weightedSince ?? 0)
+                if effPlays < 5.0 { return nil }
+                let effHours = (effPlays * t.durationS) / 3600.0
+                let playScore = clamp01(log1p(effPlays) / logPlayCap)
+                let timeScore = clamp01(log1p(effHours * 60.0) / logMinCap)
+                let accContrib = round1(clamp01(0.7 * max(playScore, timeScore) + 0.3 * min(playScore, timeScore)) * 30.0)
+                let lonContrib = round1(affinityLongevityPts(Double(agg?.activeMonths ?? 0) + t.baselineMonthCredit))
+                let wPeak = agg.map { 0.5 * $0.top1 + 0.3 * $0.top2 + 0.2 * $0.top3 } ?? 0.0
+                let peakContrib = round1(clamp01(log1p(max(wPeak, t.baselinePeak)) / logPeakCap) * 10.0)
+
+                let rawSpan = (agg != nil && agg!.firstYmIdx >= 0) ? max(0, agg!.lastYmIdx - agg!.firstYmIdx) : 0
+                var qYears = t.baselineYearCredit
+                if let ymMap = agg?.yearMonths {
+                    for c in ymMap.values where c >= 3 { qYears += 1 }
+                }
+                let redPts = (agg?.maxConsec ?? 0) >= 12 ? 2.0 : Double(min(2, agg?.rediscoveryReturns ?? 0))
+                let loyaltyContrib = round1(min(10.0, affinitySpanPts(Double(rawSpan) + t.baselineMonthCredit) + affinityActiveYearsPts(qYears) + redPts))
+
+                let cov = clamp01(Double(agg?.knownIntentPlays ?? 0) / effPlays)
+                let obsIntent =
+                    3.0 * clamp01(log1p(Double(agg?.intentPlays ?? 0)) / logIntentPlayCap) +
+                    3.0 * clamp01(Double(agg?.intentDays ?? 0) / 20.0) +
+                    4.0 * clamp01(Double(agg?.intentMonths ?? 0) / 12.0)
+                let intentContrib = round1(cov * obsIntent + (1.0 - cov) * refIntent)
+
+                var activeEraCount = 0
+                if let epMap = agg?.eraPlays {
+                    for era in eligibleEras {
+                        if let ep = epMap[era.id], ep.plays >= 3 && ep.days >= 2 { activeEraCount += 1 }
+                    }
+                }
+                let eraContrib = round1(
+                    7.0 * clamp01(Double(activeEraCount) / 8.0) +
+                    2.0 * clamp01(Double(top10CountByTrack[t.id] ?? 0) / 3.0) +
+                    (sigTracks.contains(t.id) ? 1.0 : 0.0)
+                )
+
+                let plays90d = agg.map { ($0.monthWeighted[idx] ?? 0) + ($0.monthWeighted[idx - 1] ?? 0) + ($0.monthWeighted[idx - 2] ?? 0) } ?? 0.0
+                let daysSince = (agg?.lastNonSleepDay != nil && refDay != nil) ? max(0, refDay! - agg!.lastNonSleepDay!) : 9999
+                let pulseContrib = round1(clamp01(0.6 * clamp01(plays90d / 12.0) + 0.4 * exp(-Double(daysSince) / 90.0) * clamp01(plays90d / 3.0)) * 5.0)
+
+                let raw = accContrib + lonContrib + peakContrib + loyaltyContrib + intentContrib + eraContrib + pulseContrib
+                return (round1(max(0.0, min(100.0, raw * t.affinityMul))), effPlays, effHours)
+            }
+
+            guard let targetRes = scoreOf(targetMeta) else { continue }
+            var higher = 0
+            for t in tracks where t.id != trackID {
+                guard let s = scoreOf(t) else { continue }
+                if s.score > targetRes.score ||
+                    (s.score == targetRes.score &&
+                        (s.effPlays > targetRes.effPlays ||
+                            (s.effPlays == targetRes.effPlays &&
+                                (s.effHours > targetRes.effHours || (s.effHours == targetRes.effHours && t.id < trackID))))) {
+                    higher += 1
+                }
+            }
+            history.append(["period": ym, "rank": higher + 1, "score": targetRes.score])
+        }
+
+        let latest = history.last
+        return [
+            "schemaVersion": 2,
+            "trackId": trackID,
+            "asOf": asOf,
+            "currentRank": latest?["rank"] ?? NSNull(),
+            "currentScore": latest?["score"] ?? NSNull(),
+            "history": history,
+        ]
+    }
+
+    // MARK: - Local Insights, History, Memories & Bonus Dashboard (100% SQLite, 0 D1 reads)
+
+    /// Reusable canonical play dedup CTE matching D1's native-over-lastfm deduplication.
+    private func canonicalPlaysCTE(whereClause: String, includeIntent: Bool = false) -> String {
+        let intentSelect = includeIntent
+            ? ", pe.start_reason AS pe_start_reason, pe.source_position AS pe_source_position"
+            : ""
+        let intentJoin = includeIntent
+            ? "LEFT JOIN play_events pe ON pe.event_id = p.play_id"
+            : ""
+        let intentAgg = includeIntent
+            ? """
+            , COALESCE(MAX(CASE WHEN o.deleted_at IS NULL THEN json_extract(o.raw_json, '$.start_reason') END), p.pe_start_reason) AS start_reason
+            , COALESCE(MAX(CASE WHEN o.deleted_at IS NULL THEN json_extract(o.raw_json, '$.source_position') END), p.pe_source_position) AS source_position
+            """
+            : ""
+        return """
+        candidate_plays AS (
+          SELECT p.play_id, p.server_id, p.track_id, p.title, p.artist, p.album,
+                 p.play_date, p.played_at, p.completed_at, p.hour, p.minute
+                 \(intentSelect)
+          FROM plays p
+          \(intentJoin)
+          WHERE p.deleted_at IS NULL AND \(whereClause)
+        ), observed AS MATERIALIZED (
+          SELECT p.play_id, p.server_id, p.track_id, p.title, p.artist, p.album,
+                 p.play_date, p.played_at, p.completed_at, p.hour, p.minute
+                 \(intentAgg),
+                 MAX(CASE WHEN o.source='native' AND o.deleted_at IS NULL THEN 1 ELSE 0 END) AS has_native,
+                 MAX(CASE WHEN o.source='lastfm' AND o.deleted_at IS NULL THEN 1 ELSE 0 END) AS has_lastfm,
+                 MAX(CASE WHEN o.deleted_at IS NULL THEN o.source END) AS any_source,
+                 MAX(CASE WHEN o.deleted_at IS NULL THEN o.lastfm_uts END) AS lastfm_uts,
+                 MAX(CASE WHEN o.source='native' AND o.deleted_at IS NULL THEN o.source_event_id END) AS native_event_id,
+                 MAX(CASE WHEN o.source='native' AND o.deleted_at IS NULL THEN o.device END) AS native_device
+          FROM candidate_plays p
+          LEFT JOIN play_observations o ON o.play_id = p.play_id
+          GROUP BY p.play_id
+        ), canonical AS (
+          SELECT o.*,
+                 CASE WHEN o.has_native = 1 THEN 'native'
+                      WHEN o.has_lastfm = 1 THEN 'lastfm'
+                      ELSE COALESCE(o.any_source, 'native') END AS source
+          FROM observed o
+          WHERE NOT (o.has_lastfm = 1 AND o.has_native = 0 AND EXISTS (
+            SELECT 1 FROM observed n
+            WHERE n.has_native = 1 AND n.play_date = o.play_date
+              AND ((n.lastfm_uts IS NOT NULL AND n.lastfm_uts = COALESCE(o.lastfm_uts, o.played_at))
+                OR (lower(trim(n.artist)) = lower(trim(o.artist))
+                    AND lower(trim(n.title)) = lower(trim(o.title))
+                    AND ABS(COALESCE(n.played_at, n.completed_at) - COALESCE(o.lastfm_uts, o.played_at, o.completed_at)) <= 180))
+          ))
+        )
+        """
+    }
+
+    /// 1. Raw SQLite input for /insights/lifecycle (evaluated by shared/song-lifecycle.ts on client).
+    func localLifecycleData(asOf: String, entityId: String?) -> [String: Any] {
+        localQueue.sync {
+            guard sqlite != nil else { return ["asOf": asOf, "dailyRows": [], "effRows": []] }
+            if let entityId, !entityId.isEmpty {
+                let track = queryRows("""
+                    SELECT id, title, COALESCE(album_artist, artist) AS artist, album, apple_pid,
+                           duration_s, COALESCE(plays_to_12_2024, 0) AS plays_to_12_2024
+                    FROM tracks WHERE id = ?
+                """, [entityId]).first
+                let dailyRows = queryRows("""
+                    WITH \(canonicalPlaysCTE(whereClause: "p.track_id = ? AND p.play_date <= ?"))
+                    SELECT play_date, COUNT(*) AS cnt
+                    FROM canonical
+                    GROUP BY play_date
+                    ORDER BY play_date ASC
+                """, [entityId, asOf])
+                return ["asOf": asOf, "entityId": entityId, "track": track ?? NSNull(), "dailyRows": dailyRows]
+            }
+
+            let cutoff7d = affinityAddDays(asOf, -6)
+            let cutoff15d = affinityAddDays(asOf, -14)
+            let cutoff30d = affinityAddDays(asOf, -29)
+            let cutoffPrev30d = affinityAddDays(asOf, -59)
+            let cutoffMonth = "\(String(asOf.prefix(7)))-01"
+
+            let dailyRows = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.track_id IS NOT NULL AND p.play_date <= ?"))
+                SELECT c.track_id, c.play_date, COUNT(*) AS cnt,
+                       MAX(COALESCE(t.title, c.title)) AS title,
+                       MAX(COALESCE(t.album_artist, t.artist, c.artist)) AS artist,
+                       MAX(COALESCE(t.album, c.album)) AS album,
+                       MAX(t.apple_pid) AS apple_pid,
+                       MAX(COALESCE(t.duration_s, 0)) AS duration_s,
+                       MAX(COALESCE(t.plays_to_12_2024, 0)) AS plays_to_12_2024
+                FROM canonical c
+                LEFT JOIN tracks t ON t.id = c.track_id
+                GROUP BY c.track_id, c.play_date
+                ORDER BY c.track_id ASC, c.play_date ASC
+            """, [asOf])
+
+            let effRows = queryRows("""
+                WITH eff AS (
+                  SELECT p.track_id, p.play_date, 1000 AS play_milli
+                  FROM plays p
+                  WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date <= ?
+                  UNION ALL
+                  SELECT b.track_id, b.award_local_date AS play_date,
+                         CASE WHEN r.enabled = 1 THEN b.bonus_milli_plays ELSE 0 END AS play_milli
+                  FROM bonus_events b
+                  JOIN bonus_rule_settings r ON r.rule_type = b.rule_type
+                  WHERE b.revoked_at IS NULL AND b.track_id IS NOT NULL AND b.award_local_date <= ?
+                )
+                SELECT track_id,
+                       SUM(CASE WHEN play_date >= ? THEN play_milli ELSE 0 END) / 1000.0 AS eff_7d,
+                       SUM(CASE WHEN play_date >= ? THEN play_milli ELSE 0 END) / 1000.0 AS eff_15d,
+                       SUM(CASE WHEN play_date >= ? THEN play_milli ELSE 0 END) / 1000.0 AS eff_30d,
+                       SUM(CASE WHEN play_date >= ? AND play_date < ? THEN play_milli ELSE 0 END) / 1000.0 AS eff_prev30d,
+                       SUM(CASE WHEN play_date >= ? THEN play_milli ELSE 0 END) / 1000.0 AS eff_month,
+                       SUM(play_milli) / 1000.0 AS eff_all
+                FROM eff
+                GROUP BY track_id
+            """, [asOf, asOf, cutoff7d, cutoff15d, cutoff30d, cutoffPrev30d, cutoff30d, cutoffMonth])
+
+            return ["asOf": asOf, "dailyRows": dailyRows, "effRows": effRows]
+        }
+    }
+
+    /// 2. /history/day
+    func localDayPlays(date: String) -> [String: Any] {
+        localQueue.sync {
+            guard sqlite != nil else { return ["date": date, "rows": []] }
+            let plays = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date = ?"))
+                SELECT COALESCE(c.server_id, c.play_id) AS id, c.source, c.played_at, c.completed_at,
+                       c.play_date, c.hour, c.minute, c.title, c.artist, c.album, c.track_id,
+                       c.native_event_id, c.native_device,
+                       t.title AS track_title, COALESCE(t.album_artist, t.artist) AS track_artist,
+                       t.album AS track_album, t.duration_s, t.apple_pid
+                FROM canonical c
+                LEFT JOIN tracks t ON t.id = c.track_id
+                ORDER BY CASE WHEN COALESCE(c.played_at, c.completed_at) IS NULL THEN 1 ELSE 0 END ASC,
+                         COALESCE(c.played_at, c.completed_at) ASC, c.play_id ASC
+            """, [date])
+            let sleepRows = queryRows("""
+                SELECT track_id, award_completed_at, evidence_json
+                FROM bonus_events
+                WHERE rule_type = 'sleep' AND award_local_date = ? AND revoked_at IS NULL
+            """, [date])
+            var sleepMatches: [(trackId: String, at: Int, mode: String)] = []
+            for s in sleepRows {
+                let tid = s["track_id"] as? String ?? ""
+                let at = (s["award_completed_at"] as? NSNumber)?.intValue ?? 0
+                var mode = "sleep"
+                if let raw = s["evidence_json"] as? String,
+                   let data = raw.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if (obj["sleepMode"] as? String) == "read" || (obj["mode"] as? String) == "read" {
+                        mode = "read"
+                    }
+                }
+                sleepMatches.append((tid, at, mode))
+            }
+            let rows: [[String: Any]] = plays.map { row in
+                var out = row
+                let ts = (row["completed_at"] as? NSNumber)?.intValue ?? (row["played_at"] as? NSNumber)?.intValue ?? 0
+                let tid = row["track_id"] as? String ?? ""
+                let matched = (!tid.isEmpty && ts > 0)
+                    ? sleepMatches.first(where: { $0.trackId == tid && abs($0.at - ts) <= 600 })
+                    : nil
+                out["listening_context"] = matched?.mode ?? "normal"
+                return out
+            }
+            return ["date": date, "rows": rows]
+        }
+    }
+
+    /// 3. /insights/sessions (rangePlays)
+    func localRangePlays(from: String, to: String, asOf: String) -> [String: Any] {
+        localQueue.sync {
+            let queryFrom = affinityAddDays(from, -1)
+            let queryTo = affinityAddDays(to, 1)
+            guard sqlite != nil else {
+                return [
+                    "schemaVersion": 1, "formulaVersion": "f73-sessions-v1", "asOf": asOf,
+                    "timezone": "Asia/Ho_Chi_Minh",
+                    "range": ["from": from, "to": to],
+                    "queryRange": ["from": queryFrom, "to": queryTo],
+                    "rows": [],
+                ]
+            }
+            let plays = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date BETWEEN ? AND ?", includeIntent: true))
+                SELECT COALESCE(c.server_id, c.play_id) AS id, c.server_id, c.source,
+                       c.played_at, c.completed_at, c.play_date, c.hour, c.minute,
+                       c.title, c.artist, c.album, c.track_id, c.native_event_id, c.native_device,
+                       c.start_reason, c.source_position,
+                       t.title AS track_title, COALESCE(t.album_artist, t.artist) AS track_artist,
+                       t.album AS track_album, t.duration_s, t.apple_pid
+                FROM canonical c
+                LEFT JOIN tracks t ON t.id = c.track_id
+                ORDER BY CASE WHEN COALESCE(c.played_at, c.completed_at) IS NULL THEN 1 ELSE 0 END ASC,
+                         COALESCE(c.played_at, c.completed_at) ASC, c.play_id ASC
+                LIMIT 50000
+            """, [queryFrom, queryTo])
+
+            let sleepSettings = queryRows("SELECT key, value FROM settings WHERE key LIKE 'sleep-play:v1:%'")
+            var sleepModeByServerId: [String: String] = [:]
+            for s in sleepSettings {
+                guard let key = s["key"] as? String, key.hasPrefix("sleep-play:v1:"),
+                      let raw = s["value"] as? String,
+                      let data = raw.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if obj["revokedAt"] != nil && !(obj["revokedAt"] is NSNull) { continue }
+                let pid = String(key.dropFirst("sleep-play:v1:".count))
+                let rawMode = (obj["mode"] as? String) ?? "sleep"
+                let mode = (rawMode == "read" || rawMode == "work") ? rawMode : "sleep"
+                sleepModeByServerId[pid] = mode
+            }
+
+            let rows: [[String: Any]] = plays.map { row in
+                var out = row
+                let sidKey = (row["server_id"] as? NSNumber).map { String($0.int64Value) } ?? String(describing: row["id"] ?? "")
+                out["listening_context"] = sleepModeByServerId[sidKey] ?? "normal"
+                let sr = row["start_reason"] as? String ?? ""
+                let sp = (row["source_position"] as? NSNumber)?.intValue ?? 0
+                out["has_intent"] = (sr == "selected_play") || (sr == "selected_play_from_here" && sp > 0)
+                return out
+            }
+            return [
+                "schemaVersion": 1,
+                "formulaVersion": "f73-sessions-v1",
+                "asOf": asOf,
+                "timezone": "Asia/Ho_Chi_Minh",
+                "range": ["from": from, "to": to],
+                "queryRange": ["from": queryFrom, "to": queryTo],
+                "rows": rows,
+            ]
+        }
+    }
+
+    /// 4. /insights/calendar
+    func localCalendarDays(
+        from: String, to: String, asOf: String,
+        mode: String?, q: String?, artist: String?, trackId: String?
+    ) -> [String: Any] {
+        localQueue.sync {
+            guard sqlite != nil else {
+                return ["schemaVersion": 1, "formulaVersion": "f83-calendar-v1", "asOf": asOf, "range": ["from": from, "to": to], "days": []]
+            }
+            let rawModes = (mode ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { ["normal", "sleep", "read", "work"].contains($0) }
+            let modeSet: Set<String>? = (!rawModes.isEmpty && rawModes.count < 4) ? Set(rawModes) : nil
+
+            var whereParts: [String] = ["p.play_date BETWEEN ? AND ?"]
+            var binds: [Any] = [from, to]
+            if let trackId, !trackId.trimmingCharacters(in: .whitespaces).isEmpty {
+                whereParts.append("p.track_id = ?")
+                binds.append(trackId.trimmingCharacters(in: .whitespaces))
+            }
+            var postArtistFilter: String? = nil
+            if let artist, !artist.trimmingCharacters(in: .whitespaces).isEmpty {
+                postArtistFilter = artist.trimmingCharacters(in: .whitespaces).lowercased()
+            }
+            var postQFilter: String? = nil
+            if let q, !q.trimmingCharacters(in: .whitespaces).isEmpty {
+                postQFilter = q.trimmingCharacters(in: .whitespaces).lowercased()
+            }
+
+            let rows = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: whereParts.joined(separator: " AND ")))
+                SELECT c.server_id, c.play_id, c.play_date, c.played_at, c.track_id,
+                       COALESCE(t.title, c.title, '') AS title,
+                       COALESCE(t.album_artist, t.artist, c.artist, '') AS artist,
+                       COALESCE(t.album, c.album, '') AS album,
+                       COALESCE(t.duration_s, 0) AS duration_s
+                FROM canonical c
+                LEFT JOIN tracks t ON t.id = c.track_id
+                ORDER BY c.play_date ASC
+            """, binds)
+
+            var sleepModeByServerId: [String: String] = [:]
+            if modeSet != nil {
+                let sleepSettings = queryRows("SELECT key, value FROM settings WHERE key LIKE 'sleep-play:v1:%'")
+                for s in sleepSettings {
+                    guard let key = s["key"] as? String, key.hasPrefix("sleep-play:v1:"),
+                          let raw = s["value"] as? String,
+                          let data = raw.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                    if obj["revokedAt"] != nil && !(obj["revokedAt"] is NSNull) { continue }
+                    let pid = String(key.dropFirst("sleep-play:v1:".count))
+                    let rawMode = (obj["mode"] as? String) ?? "sleep"
+                    sleepModeByServerId[pid] = (rawMode == "read" || rawMode == "work") ? rawMode : "sleep"
+                }
+            }
+
+            struct TrackAgg { var trackId: String?; var title: String; var artist: String; var cnt: Int; var lastTs: Int }
+            struct DayAgg {
+                var plays = 0
+                var dur = 0
+                var tracks: [String: TrackAgg] = [:]
+            }
+            var byDate: [String: DayAgg] = [:]
+            for r in rows {
+                guard let date = r["play_date"] as? String, !date.isEmpty else { continue }
+                let title = r["title"] as? String ?? ""
+                let art = r["artist"] as? String ?? ""
+                let alb = r["album"] as? String ?? ""
+                if let af = postArtistFilter, art.trimmingCharacters(in: .whitespaces).lowercased() != af { continue }
+                if let qf = postQFilter {
+                    if !title.lowercased().contains(qf) && !art.lowercased().contains(qf) && !alb.lowercased().contains(qf) { continue }
+                }
+                if let modeSet {
+                    let sidKey = (r["server_id"] as? NSNumber).map { String($0.int64Value) } ?? ""
+                    let ctx = sleepModeByServerId[sidKey] ?? "normal"
+                    if !modeSet.contains(ctx) { continue }
+                }
+                var d = byDate[date] ?? DayAgg()
+                d.plays += 1
+                let durS = (r["duration_s"] as? NSNumber)?.intValue ?? 0
+                if durS > 0 { d.dur += durS }
+                let tid = (r["track_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let tkey = tid ?? "\(art.lowercased())\u{1f}\(title.lowercased())"
+                let ts = (r["played_at"] as? NSNumber)?.intValue ?? 0
+                var ta = d.tracks[tkey] ?? TrackAgg(trackId: tid, title: title, artist: art, cnt: 0, lastTs: 0)
+                ta.cnt += 1
+                if ts > ta.lastTs { ta.lastTs = ts }
+                d.tracks[tkey] = ta
+                byDate[date] = d
+            }
+
+            let days: [[String: Any]] = byDate.keys.sorted().map { date in
+                let d = byDate[date]!
+                let top = d.tracks.values.max { a, b in
+                    if a.cnt != b.cnt { return a.cnt < b.cnt }
+                    let aHas = a.trackId != nil ? 1 : 0
+                    let bHas = b.trackId != nil ? 1 : 0
+                    if aHas != bHas { return aHas < bHas }
+                    return a.lastTs < b.lastTs
+                }
+                return [
+                    "date": date,
+                    "plays": d.plays,
+                    "durationSeconds": d.dur,
+                    "distinctTracks": d.tracks.count,
+                    "topTrackId": top?.trackId ?? NSNull(),
+                    "topTitle": top?.title ?? NSNull(),
+                    "topArtist": top?.artist ?? NSNull(),
+                ]
+            }
+            return [
+                "schemaVersion": 1,
+                "formulaVersion": "f83-calendar-v1",
+                "asOf": asOf,
+                "range": ["from": from, "to": to],
+                "days": days,
+            ]
+        }
+    }
+
+    /// 5. Raw SQLite input for /insights/personal-records (evaluated by shared/personal-records.ts on client).
+    func localPersonalRecordsData(asOf: String) -> [String: Any] {
+        localQueue.sync {
+            guard sqlite != nil else { return ["asOf": asOf, "snapshots": [], "albumCounts": [], "plays": []] }
+            let sourceOrder = "CASE source WHEN 'r_at_song' THEN 0 WHEN 'computed' THEN 1 ELSE 2 END"
+            let snapshots = queryRows("""
+                WITH pref AS (
+                  SELECT period, MIN(\(sourceOrder)) AS pr
+                  FROM rank_snapshots
+                  WHERE kind = 'song'
+                  GROUP BY period
+                )
+                SELECT s.period, s.rank, s.entity_id, s.label,
+                       COALESCE(t.title, s.label) AS title,
+                       COALESCE(t.album_artist, t.artist, '') AS artist,
+                       t.album,
+                       COALESCE(t.duration_s, 0) AS duration_s,
+                       t.year AS release_year,
+                       substr(t.date_added, 1, 10) AS date_added
+                FROM rank_snapshots s
+                JOIN pref ON pref.period = s.period AND (\(sourceOrder)) = pref.pr
+                LEFT JOIN tracks t ON t.id = s.entity_id
+                WHERE s.kind = 'song' AND s.rank >= 1 AND s.rank <= 300
+            """)
+            let albumCounts = queryRows("""
+                SELECT lower(trim(COALESCE(album_artist, artist))) || char(31) || lower(trim(album)) AS akey,
+                       COUNT(*) AS cnt
+                FROM tracks
+                WHERE album IS NOT NULL AND trim(album) <> ''
+                  AND COALESCE(album_artist, artist) IS NOT NULL
+                  AND COALESCE(comments, '') NOT LIKE '%Archive%'
+                GROUP BY akey
+            """)
+            let plays = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date IS NOT NULL AND p.play_date <= ?"))
+                SELECT c.play_date, c.played_at, c.track_id,
+                       COALESCE(t.title, c.title, '') AS title,
+                       COALESCE(t.album_artist, t.artist, c.artist, '') AS artist,
+                       COALESCE(t.album, c.album, '') AS album,
+                       COALESCE(t.duration_s, 0) AS duration_s
+                FROM canonical c
+                LEFT JOIN tracks t ON t.id = c.track_id
+                ORDER BY c.played_at ASC, c.play_id ASC
+            """, [asOf])
+            return ["asOf": asOf, "snapshots": snapshots, "albumCounts": albumCounts, "plays": plays]
+        }
+    }
+
+    /// 6. Raw SQLite input for /bonus/dashboard (aggregated by shared/bonus-dashboard-math.ts on client).
+    func localBonusDashboardData(from: String, to: String, asOf: String, lastfmFrom: String, trackId: String?) -> [String: Any] {
+        localQueue.sync {
+            let tf = (trackId ?? "").trimmingCharacters(in: .whitespaces)
+            guard sqlite != nil else {
+                return ["settings": [:], "rawRows": [], "bonusRows": [], "sleepRows": [], "inactivityRows": []]
+            }
+            let bonusSettings = bonusSettingsOnQueue()
+            let ruleRows = queryRows("SELECT rule_type, enabled, config_json, config_version, updated_at FROM bonus_rule_settings ORDER BY rule_type")
+            let settingsPayload: [String: Any] = [
+                "sleep": bonusSettings["sleep"] ?? true,
+                "inactivity": bonusSettings["inactivity"] ?? true,
+                "rules": ruleRows,
+            ]
+            let rawRows = queryRows("""
+                SELECT p.track_id trackId,
+                  COALESCE(t.title, p.title) title,
+                  COALESCE(t.album_artist, t.artist, p.artist) artist,
+                  COALESCE(t.album, p.album, '') album,
+                  t.apple_pid persistentId,
+                  COALESCE(t.duration_s, 0) dur,
+                  COALESCE(t.rank_weight_override, t.rank_weight_custom, t.rank_weight, 1) weight,
+                  COUNT(*) plays
+                FROM plays p LEFT JOIN tracks t ON t.id = p.track_id
+                WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL
+                  AND COALESCE(p.play_id, '') NOT LIKE 'apple-music:count:%'
+                  AND p.play_date BETWEEN ? AND ?
+                  AND (? = '' OR p.track_id = ?)
+                GROUP BY p.track_id
+            """, [from, to, tf, tf])
+
+            let bonusRows = queryRows("""
+                SELECT b.event_id eventId, b.track_id trackId, b.rule_type ruleType,
+                  b.award_completed_at awardCompletedAt, b.award_local_date awardLocalDate,
+                  b.bonus_milli_plays bonusMilliPlays, b.bonus_duration_ms bonusDurationMs,
+                  b.evidence_json evidenceJson, b.revoked_at revokedAt, b.revoke_reason revokeReason,
+                  r.enabled ruleEnabled,
+                  t.title, COALESCE(t.album_artist, t.artist) artist, COALESCE(t.album, '') album,
+                  t.apple_pid persistentId, COALESCE(t.duration_s, 0) dur,
+                  COALESCE(t.rank_weight_override, t.rank_weight_custom, t.rank_weight, 1) weight
+                FROM bonus_events b
+                JOIN bonus_rule_settings r ON r.rule_type = b.rule_type
+                JOIN tracks t ON t.id = b.track_id
+                WHERE b.award_local_date BETWEEN ? AND ?
+                  AND (? = '' OR b.track_id = ?)
+                ORDER BY b.award_completed_at DESC, b.event_id DESC
+            """, [from, to, tf, tf])
+
+            let sleepRows = queryRows("""
+                SELECT 'sleep-native:' || COALESCE(json_extract(s.value,'$.eventId'), CAST(p.server_id AS TEXT)) eventId,
+                  p.track_id trackId, p.play_date awardLocalDate, COALESCE(p.completed_at, p.played_at) awardCompletedAt,
+                  1000 - COALESCE(json_extract(s.value,'$.creditMilli'), 1000) deductionMilli,
+                  (1000 - COALESCE(json_extract(s.value,'$.creditMilli'), 1000)) * COALESCE(t.duration_s, 0) deductionDurationMs,
+                  1000 - (\(sleepCreditSQL("p"))) appliedMilli,
+                  json_extract(s.value,'$.mode') sleepMode,
+                  json_extract(s.value,'$.queueCount') queueCount,
+                  json_extract(s.value,'$.sessionPosition') sessionPosition,
+                  json_extract(s.value,'$.sessionId') sessionId,
+                  json_extract(s.value,'$.revokedAt') revokedAt,
+                  json_extract(s.value,'$.revokeReason') revokeReason,
+                  t.title, COALESCE(t.album_artist, t.artist) artist, COALESCE(t.album, '') album,
+                  t.apple_pid persistentId, COALESCE(t.duration_s, 0) dur,
+                  COALESCE(t.rank_weight_override, t.rank_weight_custom, t.rank_weight, 1) weight
+                FROM plays p
+                JOIN tracks t ON t.id = p.track_id
+                JOIN settings s ON s.key = 'sleep-play:v1:' || p.server_id
+                WHERE p.deleted_at IS NULL AND p.server_id IS NOT NULL
+                  AND p.play_date BETWEEN ? AND ?
+                  AND (? = '' OR p.track_id = ?)
+                ORDER BY awardCompletedAt DESC
+            """, [from, to, tf, tf])
+
+            let formula = allTimeFormula()
+            let inactTrackFilter = tf.isEmpty ? "" : "AND id=?3"
+            let inactSQL = """
+                WITH RECURSIVE \(inactivityInputs(mode: "at", trackFilter: inactTrackFilter)),\(inactivityCTEs(formula))
+                SELECT 'inactivity:v1:' || l.track_id || ':' || l.day eventId,
+                  l.track_id trackId, l.day awardLocalDate,
+                  CAST(strftime('%s', l.day || ' 00:00:00', '-7 hours') AS INTEGER) awardCompletedAt,
+                  l.level,
+                  COALESCE(json_extract(s.value,'$.amountMilli'), l.assessed_milli) deductionMilli,
+                  l.amount_milli * CASE WHEN EXISTS(SELECT 1 FROM settings WHERE key='inactivity_enabled_v1' AND value='false') THEN 0 ELSE 1 END appliedMilli,
+                  l.amount_milli * t.dur deductionDurationMs,
+                  json_extract(s.value,'$.revokedAt') revokedAt,
+                  json_extract(s.value,'$.reason') revokeReason,
+                  tr.title, COALESCE(tr.album_artist, tr.artist) artist, COALESCE(tr.album, '') album,
+                  tr.apple_pid persistentId, COALESCE(tr.duration_s, 0) dur, t.weight
+                FROM decay_ledger l
+                JOIN decay_tracks t USING(track_id)
+                JOIN tracks tr ON tr.id = l.track_id
+                LEFT JOIN settings s ON s.key = 'inactivity:v1:' || l.track_id || ':' || l.day
+                WHERE l.seq > 0 AND l.day BETWEEN \(tf.isEmpty ? "?3 AND ?4" : "?4 AND ?5")
+                  AND (l.assessed_milli > 0 OR s.key IS NOT NULL)
+                ORDER BY l.day DESC, l.track_id
+            """
+            let inactBinds: [Any] = tf.isEmpty ? [asOf, lastfmFrom, from, to] : [asOf, lastfmFrom, tf, from, to]
+            let inactivityRows = queryRows(inactSQL, inactBinds)
+
+            return [
+                "settings": settingsPayload,
+                "rawRows": rawRows,
+                "bonusRows": bonusRows,
+                "sleepRows": sleepRows,
+                "inactivityRows": inactivityRows,
+            ]
+        }
+    }
+
+    /// 7. /history/eras-input (single-pass monthly + weekly aggregates)
+    func localErasInput(asOf: String) -> [String: Any] {
+        localQueue.sync {
+            guard sqlite != nil else { return ["asOf": asOf, "months": [], "weeks": []] }
+            let who = "COALESCE(NULLIF(t.album_artist,''),NULLIF(t.artist,''),NULLIF(p.artist,''))"
+            let weekSQL = "date(p.play_date, '-' || ((CAST(strftime('%w', p.play_date) AS INTEGER) + 6) % 7) || ' days')"
+            let baseWhere = "p.deleted_at IS NULL AND p.play_date IS NOT NULL AND p.play_date <> '' AND p.play_date <= ?"
+
+            let mDays = queryRows("SELECT substr(p.play_date,1,7) AS month, COUNT(DISTINCT p.play_date) AS activeDays, COUNT(*) AS totalPlays FROM plays p WHERE \(baseWhere) GROUP BY 1 ORDER BY 1 ASC", [asOf])
+            let mArtists = queryRows("SELECT substr(p.play_date,1,7) AS month, \(who) AS artist, COUNT(*) AS plays, SUM(COALESCE(t.duration_s,0)) AS durationSeconds FROM plays p LEFT JOIN tracks t ON t.id=p.track_id WHERE \(baseWhere) GROUP BY 1,2 HAVING plays>0 ORDER BY 1 ASC, plays DESC", [asOf])
+            let mAlbums = queryRows("SELECT substr(p.play_date,1,7) AS month, \(who) AS artist, t.album AS album, COUNT(*) AS plays, SUM(COALESCE(t.duration_s,0)) AS durationSeconds FROM plays p JOIN tracks t ON t.id=p.track_id WHERE \(baseWhere) AND t.album IS NOT NULL AND t.album<>'' GROUP BY 1,2,3 HAVING plays>=2 ORDER BY 1 ASC, plays DESC", [asOf])
+            let mSongs = queryRows("SELECT substr(p.play_date,1,7) AS month, t.id AS trackId, t.title AS title, \(who) AS artist, COUNT(*) AS plays, SUM(COALESCE(t.duration_s,0)) AS durationSeconds FROM plays p JOIN tracks t ON t.id=p.track_id WHERE \(baseWhere) GROUP BY 1,2 HAVING plays>=2 ORDER BY 1 ASC, plays DESC", [asOf])
+
+            let wDays = queryRows("SELECT \(weekSQL) AS week, MIN(p.play_date) AS startDate, MAX(p.play_date) AS endDate, COUNT(DISTINCT p.play_date) AS activeDays, COUNT(*) AS totalPlays FROM plays p WHERE \(baseWhere) GROUP BY 1 ORDER BY 1 ASC", [asOf])
+            let wArtists = queryRows("SELECT \(weekSQL) AS week, \(who) AS artist, COUNT(*) AS plays, SUM(COALESCE(t.duration_s,0)) AS durationSeconds FROM plays p LEFT JOIN tracks t ON t.id=p.track_id WHERE \(baseWhere) GROUP BY 1,2 HAVING plays>0 ORDER BY 1 ASC, durationSeconds DESC, plays DESC", [asOf])
+            let wAlbums = queryRows("SELECT \(weekSQL) AS week, \(who) AS artist, t.album AS album, COUNT(*) AS plays, SUM(COALESCE(t.duration_s,0)) AS durationSeconds FROM plays p JOIN tracks t ON t.id=p.track_id WHERE \(baseWhere) AND t.album IS NOT NULL AND t.album<>'' GROUP BY 1,2,3 HAVING plays>=1 ORDER BY 1 ASC, durationSeconds DESC, plays DESC", [asOf])
+            let wSongs = queryRows("SELECT \(weekSQL) AS week, t.id AS trackId, t.title AS title, \(who) AS artist, COUNT(*) AS plays, SUM(COALESCE(t.duration_s,0)) AS durationSeconds FROM plays p JOIN tracks t ON t.id=p.track_id WHERE \(baseWhere) GROUP BY 1,2 HAVING plays>=1 ORDER BY 1 ASC, durationSeconds DESC, plays DESC", [asOf])
+            let wHours = queryRows("SELECT \(weekSQL) AS week, p.hour AS hour, COUNT(*) AS plays FROM plays p WHERE \(baseWhere) AND p.hour IS NOT NULL AND p.hour BETWEEN 0 AND 23 GROUP BY 1,2 HAVING plays>0 ORDER BY 1 ASC, 2 ASC", [asOf])
+            let wDates = queryRows("SELECT DISTINCT \(weekSQL) AS week, p.play_date AS playDate FROM plays p WHERE \(baseWhere) ORDER BY 1 ASC, 2 ASC", [asOf])
+
+            var monthMap: [String: [String: Any]] = [:]
+            func ensureMonth(_ ym: String) -> [String: Any] {
+                monthMap[ym] ?? ["month": ym, "totalPlays": 0, "activeDays": 0, "durationSeconds": 0.0, "unknownArtistPlays": 0.0, "artists": [[String: Any]](), "albums": [[String: Any]](), "songs": [[String: Any]]()]
+            }
+            for r in mDays {
+                guard let ym = r["month"] as? String, !ym.isEmpty else { continue }
+                var m = ensureMonth(ym)
+                m["activeDays"] = (r["activeDays"] as? NSNumber)?.intValue ?? 0
+                m["totalPlays"] = (r["totalPlays"] as? NSNumber)?.doubleValue ?? 0
+                monthMap[ym] = m
+            }
+            for r in mArtists {
+                guard let ym = r["month"] as? String, !ym.isEmpty else { continue }
+                var m = ensureMonth(ym)
+                let plays = (r["plays"] as? NSNumber)?.doubleValue ?? 0
+                let dur = (r["durationSeconds"] as? NSNumber)?.doubleValue ?? 0
+                m["durationSeconds"] = ((m["durationSeconds"] as? Double) ?? 0) + dur
+                if let a = r["artist"] as? String, !a.isEmpty {
+                    var list = m["artists"] as? [[String: Any]] ?? []
+                    list.append(["artist": a, "plays": plays, "durationSeconds": dur])
+                    m["artists"] = list
+                } else {
+                    m["unknownArtistPlays"] = ((m["unknownArtistPlays"] as? Double) ?? 0) + plays
+                }
+                monthMap[ym] = m
+            }
+            for r in mAlbums {
+                guard let ym = r["month"] as? String, let alb = r["album"] as? String, !alb.isEmpty else { continue }
+                var m = ensureMonth(ym)
+                var list = m["albums"] as? [[String: Any]] ?? []
+                if list.count < 15 {
+                    list.append(["artist": r["artist"] as? String ?? "", "album": alb, "plays": (r["plays"] as? NSNumber)?.doubleValue ?? 0, "durationSeconds": (r["durationSeconds"] as? NSNumber)?.doubleValue ?? 0])
+                    m["albums"] = list
+                    monthMap[ym] = m
+                }
+            }
+            for r in mSongs {
+                guard let ym = r["month"] as? String, let title = r["title"] as? String, !title.isEmpty else { continue }
+                var m = ensureMonth(ym)
+                var list = m["songs"] as? [[String: Any]] ?? []
+                if list.count < 15 {
+                    list.append(["trackId": r["trackId"] as? String ?? "", "title": title, "artist": r["artist"] as? String ?? "", "plays": (r["plays"] as? NSNumber)?.doubleValue ?? 0, "durationSeconds": (r["durationSeconds"] as? NSNumber)?.doubleValue ?? 0])
+                    m["songs"] = list
+                    monthMap[ym] = m
+                }
+            }
+            let currentMonth = String(asOf.prefix(7))
+            let months: [[String: Any]] = monthMap.keys.sorted().map { ym in
+                var m = monthMap[ym]!
+                m["provisional"] = (ym == currentMonth)
+                return m
+            }
+
+            var weekMap: [String: [String: Any]] = [:]
+            func ensureWeek(_ wk: String) -> [String: Any] {
+                weekMap[wk] ?? ["week": wk, "startDate": wk, "endDate": wk, "totalPlays": 0.0, "activeDays": 0, "durationSeconds": 0.0, "unknownArtistPlays": 0.0, "artists": [[String: Any]](), "albums": [[String: Any]](), "songs": [[String: Any]](), "hours": [String: Double](), "activeDates": [String]()]
+            }
+            for r in wDays {
+                guard let wk = r["week"] as? String, !wk.isEmpty else { continue }
+                var w = ensureWeek(wk)
+                w["startDate"] = r["startDate"] as? String ?? wk
+                w["endDate"] = r["endDate"] as? String ?? wk
+                w["activeDays"] = (r["activeDays"] as? NSNumber)?.intValue ?? 0
+                w["totalPlays"] = (r["totalPlays"] as? NSNumber)?.doubleValue ?? 0
+                weekMap[wk] = w
+            }
+            for r in wArtists {
+                guard let wk = r["week"] as? String, !wk.isEmpty else { continue }
+                var w = ensureWeek(wk)
+                let plays = (r["plays"] as? NSNumber)?.doubleValue ?? 0
+                let dur = (r["durationSeconds"] as? NSNumber)?.doubleValue ?? 0
+                w["durationSeconds"] = ((w["durationSeconds"] as? Double) ?? 0) + dur
+                if let a = r["artist"] as? String, !a.isEmpty {
+                    var list = w["artists"] as? [[String: Any]] ?? []
+                    list.append(["artist": a, "plays": plays, "durationSeconds": dur])
+                    w["artists"] = list
+                } else {
+                    w["unknownArtistPlays"] = ((w["unknownArtistPlays"] as? Double) ?? 0) + plays
+                }
+                weekMap[wk] = w
+            }
+            for r in wAlbums {
+                guard let wk = r["week"] as? String, let alb = r["album"] as? String, !alb.isEmpty else { continue }
+                var w = ensureWeek(wk)
+                var list = w["albums"] as? [[String: Any]] ?? []
+                if list.count < 10 {
+                    list.append(["artist": r["artist"] as? String ?? "", "album": alb, "plays": (r["plays"] as? NSNumber)?.doubleValue ?? 0, "durationSeconds": (r["durationSeconds"] as? NSNumber)?.doubleValue ?? 0])
+                    w["albums"] = list
+                    weekMap[wk] = w
+                }
+            }
+            for r in wSongs {
+                guard let wk = r["week"] as? String, let title = r["title"] as? String, !title.isEmpty else { continue }
+                var w = ensureWeek(wk)
+                var list = w["songs"] as? [[String: Any]] ?? []
+                if list.count < 10 {
+                    list.append(["trackId": r["trackId"] as? String ?? "", "title": title, "artist": r["artist"] as? String ?? "", "plays": (r["plays"] as? NSNumber)?.doubleValue ?? 0, "durationSeconds": (r["durationSeconds"] as? NSNumber)?.doubleValue ?? 0])
+                    w["songs"] = list
+                    weekMap[wk] = w
+                }
+            }
+            for r in wHours {
+                guard let wk = r["week"] as? String, let h = (r["hour"] as? NSNumber)?.intValue else { continue }
+                var w = ensureWeek(wk)
+                var hrs = w["hours"] as? [String: Double] ?? [:]
+                hrs[String(h)] = (hrs[String(h)] ?? 0) + ((r["plays"] as? NSNumber)?.doubleValue ?? 0)
+                w["hours"] = hrs
+                weekMap[wk] = w
+            }
+            for r in wDates {
+                guard let wk = r["week"] as? String, let d = r["playDate"] as? String else { continue }
+                var w = ensureWeek(wk)
+                var ds = w["activeDates"] as? [String] ?? []
+                ds.append(d)
+                w["activeDates"] = ds
+                weekMap[wk] = w
+            }
+            let currentWeek = queryRows("SELECT date(?, '-' || ((CAST(strftime('%w', ?) AS INTEGER) + 6) % 7) || ' days') AS wk", [asOf, asOf]).first?["wk"] as? String ?? ""
+            let weeks: [[String: Any]] = weekMap.keys.sorted().map { wk in
+                var w = weekMap[wk]!
+                w["provisional"] = (wk == currentWeek)
+                return w
+            }
+            return ["asOf": asOf, "months": months, "weeks": weeks]
+        }
+    }
+
+    /// 8. Raw SQLite input for /history/longevity-index
+    func localLongevityData(asOf: String) -> [String: Any] {
+        localQueue.sync {
+            guard sqlite != nil else { return ["asOf": asOf, "days": [], "tracks": []] }
+            let days = queryRows("""
+                SELECT track_id AS trackId, play_date AS day, COUNT(*) AS plays
+                FROM plays
+                WHERE deleted_at IS NULL AND track_id IS NOT NULL AND play_date IS NOT NULL AND play_date <> '' AND play_date <= ?
+                GROUP BY track_id, play_date
+                ORDER BY track_id ASC, play_date ASC
+            """, [asOf])
+            let tracks = queryRows("SELECT id, date_added, COALESCE(plays_to_12_2024, 0) AS plays_to_12_2024 FROM tracks")
+            return ["asOf": asOf, "days": days, "tracks": tracks]
+        }
+    }
+
+    /// 9. /memories/on-this-day
+    func localOnThisDay(anchorDate: String, asOf: String, targetDates: [String]) -> [String: Any] {
+        localQueue.sync {
+            let cleaned = targetDates.filter { $0.count == 10 }
+            guard sqlite != nil, !cleaned.isEmpty else {
+                return [
+                    "schemaVersion": 1, "formulaVersion": "f72-on-this-day-v1",
+                    "asOf": asOf, "anchorDate": anchorDate, "targetDates": cleaned, "rows": [],
+                ]
+            }
+            let placeholders = cleaned.map { _ in "?" }.joined(separator: ",")
+            let plays = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date IN (\(placeholders))"))
+                SELECT COALESCE(c.server_id, c.play_id) AS id, c.source, c.played_at, c.completed_at,
+                       c.play_date, c.title, c.artist, c.album, c.track_id,
+                       t.title AS track_title, COALESCE(t.album_artist, t.artist) AS track_artist,
+                       t.album AS track_album, t.duration_s, t.apple_pid,
+                       COALESCE(t.plays_to_12_2024, 0) AS plays_to_12_2024
+                FROM canonical c
+                LEFT JOIN tracks t ON t.id = c.track_id
+                ORDER BY c.play_date DESC,
+                         CASE WHEN COALESCE(c.played_at, c.completed_at) IS NULL THEN 1 ELSE 0 END ASC,
+                         COALESCE(c.played_at, c.completed_at) ASC, c.play_id ASC
+            """, cleaned)
+            let firstDates = queryRows("""
+                SELECT track_id, MIN(play_date) AS first_play_date
+                FROM plays
+                WHERE deleted_at IS NULL AND track_id IN (
+                  SELECT DISTINCT track_id FROM plays WHERE deleted_at IS NULL AND play_date IN (\(placeholders)) AND track_id IS NOT NULL
+                )
+                GROUP BY track_id
+            """, cleaned)
+            var firstByTrack: [String: String] = [:]
+            for r in firstDates {
+                if let tid = r["track_id"] as? String, let fd = r["first_play_date"] as? String {
+                    firstByTrack[tid] = fd
+                }
+            }
+            let rows: [[String: Any]] = plays.map { row in
+                var out = row
+                if let tid = row["track_id"] as? String, let fd = firstByTrack[tid] {
+                    out["first_play_date"] = fd
+                } else {
+                    out["first_play_date"] = NSNull()
+                }
+                return out
+            }
+            return [
+                "schemaVersion": 1, "formulaVersion": "f72-on-this-day-v1",
+                "asOf": asOf, "anchorDate": anchorDate, "targetDates": cleaned, "rows": rows,
+            ]
+        }
+    }
+
+    /// 10. /memories/on-this-month
+    func localOnThisMonth(anchorYear: Int, month: Int, asOf: String) -> [String: Any] {
+        localQueue.sync {
+            let mm = String(format: "%02d", month)
+            var targetMonths: [String] = []
+            if anchorYear - 1 >= 2024 {
+                for y in stride(from: anchorYear - 1, through: 2024, by: -1) {
+                    let ym = "\(y)-\(mm)"
+                    if ym >= "2024-04" { targetMonths.append(ym) }
+                }
+            }
+            guard sqlite != nil, !targetMonths.isEmpty else {
+                return ["schemaVersion": 1, "asOf": asOf, "anchorYear": anchorYear, "month": month, "months": []]
+            }
+            let ymCond = targetMonths.map { _ in "substr(p.play_date, 1, 7) = ?" }.joined(separator: " OR ")
+            let rows = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "(\(ymCond))"))
+                SELECT c.play_date, substr(c.play_date, 1, 7) AS ym, c.track_id,
+                       COALESCE(t.title, c.title, '') AS title,
+                       COALESCE(t.album_artist, t.artist, c.artist, '') AS artist,
+                       COALESCE(t.album, c.album) AS album,
+                       t.apple_pid,
+                       COALESCE(t.duration_s, 0) AS duration_s,
+                       COALESCE(t.plays_to_12_2024, 0) AS plays_to_12_2024
+                FROM canonical c
+                LEFT JOIN tracks t ON t.id = c.track_id
+            """, targetMonths)
+
+            let firstYmRows = queryRows("""
+                SELECT track_id, substr(MIN(play_date), 1, 7) AS first_ym
+                FROM plays
+                WHERE deleted_at IS NULL AND track_id IS NOT NULL
+                GROUP BY track_id
+            """)
+            var firstYmByTrack: [String: String] = [:]
+            for r in firstYmRows {
+                if let tid = r["track_id"] as? String, let fy = r["first_ym"] as? String {
+                    firstYmByTrack[tid] = fy
+                }
+            }
+
+            struct ArtistStat { var name: String; var cnt = 0; var dur = 0 }
+            struct TrackStat {
+                var trackId: String?; var title: String; var artist: String; var album: String?
+                var applePid: String?; var baseline = 0; var cnt = 0; var dur = 0
+            }
+            struct MonthBucket {
+                var playCount = 0
+                var activeDays: Set<String> = []
+                var distinctTracks: Set<String> = []
+                var dur = 0
+                var artists: [String: ArtistStat] = [:]
+                var tracks: [String: TrackStat] = [:]
+            }
+            var buckets: [String: MonthBucket] = [:]
+            for r in rows {
+                guard let ym = r["ym"] as? String, !ym.isEmpty else { continue }
+                var b = buckets[ym] ?? MonthBucket()
+                b.playCount += 1
+                if let d = r["play_date"] as? String { b.activeDays.insert(d) }
+                let durS = max(0, (r["duration_s"] as? NSNumber)?.intValue ?? 0)
+                b.dur += durS
+                let title = r["title"] as? String ?? ""
+                let artist = r["artist"] as? String ?? ""
+                let tid = (r["track_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let tkey = tid ?? "\(artist.lowercased())\u{1f}\(title.lowercased())"
+                b.distinctTracks.insert(tkey)
+                if !artist.isEmpty {
+                    var a = b.artists[artist] ?? ArtistStat(name: artist)
+                    a.cnt += 1; a.dur += durS
+                    b.artists[artist] = a
+                }
+                var t = b.tracks[tkey] ?? TrackStat(
+                    trackId: tid, title: title, artist: artist,
+                    album: (r["album"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    applePid: (r["apple_pid"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    baseline: (r["plays_to_12_2024"] as? NSNumber)?.intValue ?? 0
+                )
+                t.cnt += 1; t.dur += durS
+                b.tracks[tkey] = t
+                buckets[ym] = b
+            }
+
+            let months: [[String: Any]] = buckets.keys.sorted(by: >).map { ym in
+                let b = buckets[ym]!
+                let yr = Int(ym.prefix(4)) ?? anchorYear
+                let diff = max(1, anchorYear - yr)
+                let topArtist = b.artists.values.max { a, c in
+                    if a.cnt != c.cnt { return a.cnt < c.cnt }
+                    if a.dur != c.dur { return a.dur < c.dur }
+                    return a.name > c.name
+                }
+                let sortedTracks = b.tracks.values.sorted { a, c in
+                    if a.cnt != c.cnt { return a.cnt > c.cnt }
+                    if a.dur != c.dur { return a.dur > c.dur }
+                    return (a.trackId ?? a.title) < (c.trackId ?? c.title)
+                }.prefix(10).map { t -> [String: Any] in
+                    let firstYm = t.trackId.flatMap { firstYmByTrack[$0] }
+                    let firstTag: Any = (firstYm == ym) ? (t.baseline == 0 ? "first-listen" : "first-recorded") : NSNull()
+                    return [
+                        "trackId": t.trackId ?? NSNull(),
+                        "title": t.title,
+                        "artist": t.artist,
+                        "album": t.album ?? NSNull(),
+                        "persistentId": t.applePid ?? NSNull(),
+                        "playCount": t.cnt,
+                        "durationSeconds": t.dur,
+                        "firstTag": firstTag,
+                    ]
+                }
+                return [
+                    "ym": ym, "year": yr, "month": month, "yearsAgo": diff, "label": "\(diff) năm trước",
+                    "playCount": b.playCount, "activeDays": b.activeDays.count,
+                    "distinctTracks": b.distinctTracks.count, "totalDurationSeconds": b.dur,
+                    "topArtist": topArtist.map { ["name": $0.name, "playCount": $0.cnt, "durationSeconds": $0.dur] } ?? NSNull(),
+                    "topTracks": Array(sortedTracks.prefix(3)),
+                    "replayTracks": Array(sortedTracks),
+                ]
+            }
+            return ["schemaVersion": 1, "asOf": asOf, "anchorYear": anchorYear, "month": month, "months": months]
+        }
+    }
+
+    /// 11. Raw SQLite input for /memories/story (built by shared/music-story.ts on client).
+    func localMusicStoryData(from: String, to: String, compareFrom: String, compareTo: String) -> [String: Any] {
+        localQueue.sync {
+            guard sqlite != nil else { return ["summary": [:], "artists": [], "compareArtists": [], "topTracks": [], "peakDay": NSNull(), "comeback": NSNull()] }
+            let summary = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date >= ? AND p.play_date <= ?"))
+                SELECT COUNT(*) AS plays,
+                       SUM(COALESCE(t.duration_s, 0)) AS dur_s,
+                       COUNT(DISTINCT c.play_date) AS active_days,
+                       COUNT(DISTINCT COALESCE(c.track_id, lower(trim(c.artist)) || ':' || lower(trim(c.title)))) AS distinct_tracks,
+                       COUNT(DISTINCT lower(trim(COALESCE(t.album_artist, t.artist, c.artist)))) AS distinct_artists
+                FROM canonical c LEFT JOIN tracks t ON t.id = c.track_id
+            """, [from, to]).first ?? [:]
+            let artists = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date >= ? AND p.play_date <= ?"))
+                SELECT COALESCE(t.album_artist, t.artist, c.artist) AS artist, COUNT(*) AS plays
+                FROM canonical c LEFT JOIN tracks t ON t.id = c.track_id
+                WHERE COALESCE(t.album_artist, t.artist, c.artist) IS NOT NULL
+                GROUP BY COALESCE(t.album_artist, t.artist, c.artist)
+                ORDER BY plays DESC, artist ASC
+                LIMIT 50
+            """, [from, to])
+            let compareArtists = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date >= ? AND p.play_date <= ?"))
+                SELECT COALESCE(t.album_artist, t.artist, c.artist) AS artist, COUNT(*) AS plays
+                FROM canonical c LEFT JOIN tracks t ON t.id = c.track_id
+                WHERE COALESCE(t.album_artist, t.artist, c.artist) IS NOT NULL
+                GROUP BY COALESCE(t.album_artist, t.artist, c.artist)
+            """, [compareFrom, compareTo])
+            let topTracks = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date >= ? AND p.play_date <= ? AND p.track_id IS NOT NULL"))
+                SELECT c.track_id, COALESCE(t.title, c.title) AS title,
+                       COALESCE(t.album_artist, t.artist, c.artist) AS artist, COUNT(*) AS plays
+                FROM canonical c LEFT JOIN tracks t ON t.id = c.track_id
+                GROUP BY c.track_id
+                ORDER BY plays DESC, title ASC
+                LIMIT 5
+            """, [from, to])
+            let peakDay = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date >= ? AND p.play_date <= ?"))
+                SELECT play_date AS date, COUNT(*) AS plays
+                FROM canonical
+                GROUP BY play_date
+                ORDER BY plays DESC, play_date DESC
+                LIMIT 1
+            """, [from, to]).first
+            let comeback = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.play_date >= ? AND p.play_date <= ? AND p.track_id IS NOT NULL")),
+                cur AS (
+                  SELECT track_id, MIN(play_date) AS first_in_period FROM canonical GROUP BY track_id
+                ),
+                prior AS (
+                  SELECT track_id, MAX(play_date) AS last_before FROM plays
+                  WHERE deleted_at IS NULL AND play_date < ? AND track_id IS NOT NULL GROUP BY track_id
+                )
+                SELECT c.track_id, t.title, COALESCE(t.album_artist, t.artist) AS artist,
+                       c.first_in_period AS play_date,
+                       CAST(julianday(c.first_in_period) - julianday(pr.last_before) AS INTEGER) AS gap_days
+                FROM cur c
+                JOIN prior pr ON pr.track_id = c.track_id
+                JOIN tracks t ON t.id = c.track_id
+                WHERE julianday(c.first_in_period) - julianday(pr.last_before) >= 180
+                ORDER BY gap_days DESC, c.first_in_period DESC
+                LIMIT 1
+            """, [from, to, from]).first
+            let rev = scalar("SELECT CAST(COALESCE((SELECT value FROM local_sync_state WHERE key='cursor'), '0') AS INTEGER)")
+            return [
+                "summary": summary, "artists": artists, "compareArtists": compareArtists,
+                "topTracks": topTracks, "peakDay": peakDay ?? NSNull(), "comeback": comeback ?? NSNull(),
+                "revision": String(rev),
+            ]
+        }
+    }
+
+    /// 12. /insights/simulator-input
+    func localSimulatorInput(mode: String, asOf: String, lastfmFrom: String) -> [String: Any] {
+        let chartRows = localAllTime(asOf: asOf, lastfmFrom: lastfmFrom, mode: mode, limit: 10_000)
+        return localQueue.sync {
+            guard sqlite != nil else { return ["mode": mode, "asOf": asOf, "revision": 0, "availableRules": [], "tracks": []] }
+            let bonusRows = mode == "at"
+                ? queryRows("SELECT track_id, rule_type AS rule_id, SUM(bonus_milli_plays) / 1000.0 AS bonus_plays FROM bonus_events WHERE revoked_at IS NULL AND award_local_date <= ? AND award_local_date >= ? GROUP BY track_id, rule_type", [asOf, lastfmFrom])
+                : queryRows("SELECT track_id, rule_type AS rule_id, SUM(bonus_milli_plays) / 1000.0 AS bonus_plays FROM bonus_events WHERE revoked_at IS NULL AND award_local_date <= ? GROUP BY track_id, rule_type", [asOf])
+            let lastPlayedRows = queryRows("SELECT track_id, MAX(play_date) AS last_play_date FROM plays WHERE deleted_at IS NULL AND track_id IS NOT NULL AND play_date <= ? GROUP BY track_id", [asOf])
+            let formula = allTimeFormula()
+            let rev = scalar("SELECT CAST(COALESCE((SELECT value FROM local_sync_state WHERE key='cursor'), '0') AS INTEGER)")
+
+            var bonusByTrack: [String: [String: Double]] = [:]
+            var availableRules: Set<String> = []
+            for r in bonusRows {
+                guard let tid = r["track_id"] as? String, let rid = r["rule_id"] as? String else { continue }
+                let v = (r["bonus_plays"] as? NSNumber)?.doubleValue ?? 0
+                if v > 0 {
+                    availableRules.insert(rid)
+                    var m = bonusByTrack[tid] ?? [:]
+                    m[rid] = (m[rid] ?? 0) + v
+                    bonusByTrack[tid] = m
+                }
+            }
+            var lastPlayedMap: [String: String] = [:]
+            for r in lastPlayedRows {
+                if let tid = r["track_id"] as? String, let lp = r["last_play_date"] as? String {
+                    lastPlayedMap[tid] = lp
+                }
+            }
+            let asOfDay = affinityDayNumber(asOf)
+            let tracks: [[String: Any]] = chartRows.map { r in
+                let tid = r["track_id"] as? String ?? ""
+                let rawPlays = (r["rawPlays"] as? NSNumber)?.doubleValue ?? (r["plays"] as? NSNumber)?.doubleValue ?? 0
+                let rawDurMs = (r["rawDurationMs"] as? NSNumber)?.doubleValue ?? 0
+                let durSec = (rawPlays > 0 && rawDurMs > 0) ? Int((rawDurMs / rawPlays / 1000.0).rounded()) : 0
+                let daysSince: Any = lastPlayedMap[tid].flatMap { lp in
+                    guard let a = asOfDay, let b = affinityDayNumber(lp) else { return nil }
+                    return max(0, a - b)
+                } ?? NSNull()
+                return [
+                    "trackId": tid,
+                    "title": r["title"] as? String ?? "",
+                    "artist": r["artist"] as? String ?? "",
+                    "durationSeconds": durSec,
+                    "officialRank": (r["rank"] as? NSNumber)?.intValue ?? 0,
+                    "rawPlays": rawPlays,
+                    "bonusPlays": (r["bonusPlays"] as? NSNumber)?.doubleValue ?? 0,
+                    "bonusByRule": bonusByTrack[tid] ?? [:],
+                    "inactivityPlays": (r["inactivityPlays"] as? NSNumber)?.doubleValue ?? 0,
+                    "sleepPlays": (r["sleepPlays"] as? NSNumber)?.doubleValue ?? 0,
+                    "rankWeight": (r["rank_weight"] as? NSNumber)?.doubleValue ?? 1.0,
+                    "rawDurationMs": rawDurMs,
+                    "bonusDurationMs": (r["bonusDurationMs"] as? NSNumber)?.doubleValue ?? 0,
+                    "inactivityDurationMs": (r["inactivityDurationMs"] as? NSNumber)?.doubleValue ?? 0,
+                    "sleepDurationMs": (r["sleepDurationMs"] as? NSNumber)?.doubleValue ?? 0,
+                    "effectiveLogMs": (r["effectiveDurationMs"] as? NSNumber)?.doubleValue ?? 0,
+                    "sleepLogMs": (r["sleepDurationMs"] as? NSNumber)?.doubleValue ?? 0,
+                    "daysSinceLastPlay": daysSince,
+                ]
+            }
+            let formulaDict: [String: Any] = [
+                "shortMinutes": formula.shortMinutes,
+                "eligibilityPlays": formula.eligibility,
+                "shortLevelStepPlays": formula.shortLevelStepPlays,
+                "longLevelStepMinutes": formula.longLevelStep,
+                "shortLevel12": formula.shortLevel12,
+                "shortLevel15": formula.shortLevel15,
+                "shortLevel20": formula.shortLevel20,
+                "longLevel12": formula.longLevel12,
+                "longLevel15": formula.longLevel15,
+                "longLevel20": formula.longLevel20,
+                "scoreBase": formula.scoreBase,
+            ]
+            return [
+                "mode": mode, "asOf": asOf, "revision": rev, "formula": formulaDict,
+                "availableRules": availableRules.sorted(), "tracks": tracks,
+            ]
+        }
+    }
+
+    /// 13. /insights/world-map
+    func localWorldMap(from: String?, to: String?) -> [String: Any] {
+        localQueue.sync {
+            let cleanFrom = (from ?? "").trimmingCharacters(in: .whitespaces)
+            let cleanTo = (to ?? "").trimmingCharacters(in: .whitespaces)
+            let bounded = !cleanFrom.isEmpty && !cleanTo.isEmpty
+            guard sqlite != nil else {
+                return ["from": NSNull(), "to": NSNull(), "artists": [], "countryState": ["version": 1, "byArtist": [:]]]
+            }
+            let rows: [[String: Any]]
+            if bounded {
+                rows = queryRows("""
+                    WITH \(canonicalPlaysCTE(whereClause: "p.play_date >= ? AND p.play_date <= ?"))
+                    SELECT COALESCE(t.album_artist, t.artist, c.artist) AS artist,
+                           COUNT(*) AS plays,
+                           SUM(COALESCE(t.duration_s, 0)) AS duration_s,
+                           COUNT(DISTINCT COALESCE(c.track_id, COALESCE(t.album_artist, t.artist, c.artist))) AS track_count,
+                           COUNT(DISTINCT CASE WHEN COALESCE(t.my_rating, 0) >= 90 AND c.track_id IS NOT NULL THEN c.track_id END) AS five_star_count
+                    FROM canonical c LEFT JOIN tracks t ON t.id = c.track_id
+                    WHERE COALESCE(t.album_artist, t.artist, c.artist) IS NOT NULL
+                      AND trim(COALESCE(t.album_artist, t.artist, c.artist)) <> ''
+                    GROUP BY 1
+                    ORDER BY plays DESC, artist ASC
+                """, [cleanFrom, cleanTo])
+            } else {
+                rows = queryRows("""
+                    WITH \(canonicalPlaysCTE(whereClause: "1=1")),
+                    logged AS (
+                      SELECT COALESCE(t.album_artist, t.artist, c.artist) AS artist,
+                             COUNT(*) AS logged_plays,
+                             SUM(COALESCE(t.duration_s, 0)) AS logged_dur
+                      FROM canonical c LEFT JOIN tracks t ON t.id = c.track_id
+                      WHERE COALESCE(t.album_artist, t.artist, c.artist) IS NOT NULL
+                        AND trim(COALESCE(t.album_artist, t.artist, c.artist)) <> ''
+                      GROUP BY 1
+                    ),
+                    lib AS (
+                      SELECT COALESCE(album_artist, artist) AS artist,
+                             SUM(COALESCE(plays_to_12_2024, 0)) AS base_plays,
+                             SUM(COALESCE(plays_to_12_2024, 0) * COALESCE(duration_s, 0)) AS base_dur,
+                             COUNT(*) AS track_count,
+                             SUM(CASE WHEN COALESCE(my_rating, 0) >= 90 THEN 1 ELSE 0 END) AS five_star_count
+                      FROM tracks
+                      WHERE COALESCE(album_artist, artist) IS NOT NULL AND trim(COALESCE(album_artist, artist)) <> ''
+                      GROUP BY COALESCE(album_artist, artist)
+                    )
+                    SELECT COALESCE(lib.artist, logged.artist) AS artist,
+                           COALESCE(lib.base_plays, 0) + COALESCE(logged.logged_plays, 0) AS plays,
+                           COALESCE(lib.base_dur, 0) + COALESCE(logged.logged_dur, 0) AS duration_s,
+                           COALESCE(lib.track_count, 1) AS track_count,
+                           COALESCE(lib.five_star_count, 0) AS five_star_count
+                    FROM lib
+                    LEFT JOIN logged ON logged.artist = lib.artist
+                    WHERE COALESCE(lib.base_plays, 0) + COALESCE(logged.logged_plays, 0) > 0
+                    ORDER BY plays DESC, artist ASC
+                """)
+            }
+            var countryState: [String: Any] = ["version": 1, "byArtist": [:]]
+            if let raw = queryRows("SELECT value FROM settings WHERE key = 'artist-countries:v1'").first?["value"] as? String,
+               let data = raw.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                countryState = obj
+            }
+            let artists: [[String: Any]] = rows.map { r in
+                [
+                    "artist": (r["artist"] as? String ?? "").trimmingCharacters(in: .whitespaces),
+                    "plays": (r["plays"] as? NSNumber)?.intValue ?? 0,
+                    "durationSeconds": (r["duration_s"] as? NSNumber)?.intValue ?? 0,
+                    "trackCount": (r["track_count"] as? NSNumber)?.intValue ?? 0,
+                    "fiveStarCount": (r["five_star_count"] as? NSNumber)?.intValue ?? 0,
+                ]
+            }
+            return [
+                "from": bounded ? cleanFrom : NSNull(),
+                "to": bounded ? cleanTo : NSNull(),
+                "artists": artists,
+                "countryState": countryState,
+            ]
+        }
+    }
+
+    /// 14. /history/track-hours
+    func localTrackHours(asOf: String, lastfmFrom: String) -> [String: Any] {
+        localQueue.sync {
+            guard sqlite != nil else { return ["from": lastfmFrom, "asOf": asOf, "rows": []] }
+            let raw = queryRows("""
+                WITH \(canonicalPlaysCTE(whereClause: "p.track_id IS NOT NULL AND p.hour IS NOT NULL AND p.hour BETWEEN 0 AND 23 AND p.play_date BETWEEN ? AND ?"))
+                SELECT track_id AS tid, hour, COUNT(*) AS plays
+                FROM canonical
+                GROUP BY 1, 2
+            """, [lastfmFrom, asOf])
+            let rows: [[Any]] = raw.compactMap { r in
+                guard let tid = r["tid"] as? String,
+                      let hr = (r["hour"] as? NSNumber)?.intValue,
+                      let p = (r["plays"] as? NSNumber)?.intValue else { return nil }
+                return [tid, hr, p]
+            }
+            return ["from": lastfmFrom, "asOf": asOf, "rows": rows]
         }
     }
 

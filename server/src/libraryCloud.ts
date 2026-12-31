@@ -50,6 +50,21 @@ export async function runLibrarySync(env: Env, jobId: string) {
   await importLibrary(env,{finish:{changed:!!plan?.upserts.length||catalog.changed,reset_match:plan?.resetMatch,summary}});
 }
 
+export async function runLibrarySyncSafe(env: Env, jobId: string) {
+  try {
+    await runLibrarySync(env, jobId);
+  } catch (error) {
+    const state = await librarySyncRequest(env);
+    if (state.job_id !== jobId) return;
+    // Never expose signed Apple URLs or raw parser/SQL errors to the client.
+    const raw = error instanceof Error ? error.message : "";
+    console.warn("library sync failed", { phase: state.phase, error: raw.replace(/https?:\/\/\S+/g, "[URL]").slice(0, 250) });
+    const reason = /^(Không |iCloud |Kích thước |Địa chỉ |File tải |Library.xml )/.test(raw) && !raw.includes("https:")
+      ? raw : "Đồng bộ gặp lỗi. Hãy thử lại sau.";
+    await setLibraryRequest(env, { ...state, status: "failed", done_at: new Date().toISOString(), error: reason });
+  }
+}
+
 export async function consumeLibrarySyncMessage(message: Message<{ jobId: string }>, env: Env) {
     try { await runLibrarySync(env, message.body.jobId); message.ack(); }
     catch (error) {

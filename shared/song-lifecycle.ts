@@ -208,14 +208,14 @@ function classifySingleDay(params: {
     daysSinceFirst < 14 &&
     n >= 3 &&
     a >= 2 &&
-    !(daysSinceFirst >= 10 && n15 >= 15 && a15 >= 7)
+    !(daysSinceFirst >= 10 && n15 >= 15 && a15 >= 7 && g <= 1)
   ) {
     state = 'discovery';
     reason = `Bài mới trong 14 ngày (${n} lượt trên ${a} ngày, từ ${firstPlayDate})`;
     anchorDate = firstPlayDate;
-  } else if (n15 >= 15 && a15 >= 7) {
+  } else if (n15 >= 15 && a15 >= 7 && g <= 1) {
     state = 'obsession';
-    reason = `Nghe dồn W15 (${n15} lượt trên ${a15} ngày)`;
+    reason = `Nghe dồn W15 (${n15} lượt trên ${a15} ngày, nghe ${g === 0 ? 'hôm nay' : 'hôm qua'})`;
   } else if (n >= 15 && a >= 7 && n >= maxW30UpToDate && n > p) {
     state = 'peak';
     reason = `Đạt cực đại W30 (${n} lượt trên ${a} ngày, so với P30: ${p})`;

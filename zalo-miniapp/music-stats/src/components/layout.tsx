@@ -9,8 +9,7 @@ import {screenView, rememberView, saveViews} from '@/lib/view-preferences';
 import {sameViewModelInput} from '@/lib/view-model-input';
 import {MetadataHelpProvider} from './metadata-help';
 import {RankAttributionProvider} from './rank-attribution-sheet';
-import { AlbumScreen } from '@/screens/album';
-import { DayReplayScreen } from '@/screens/day-replay';
+import {PanelErrorBoundary} from './panel-error-boundary';
 import { ShortcutProvider } from './shortcuts';
 import { useSheetMotion, useSheetSwipeDismiss } from './shortcut-sheet-controls';
 import {PanePortalProvider, usePanePortalTarget} from './pane-portal';
@@ -43,8 +42,6 @@ import { FindSheet, ShareSheet } from "./sheets";
 import { ArtistsAllScreen, BestAlbumsScreen, LovedPlaylistsScreen, NativeWidgetPlaylistPublisher, RecentScreen, PeriodTopScreen, OverviewScreen, RisingScreen, Top100Screen, TodayScreen, TrendScreen, TopPlaylistsScreen } from "@/screens/main";
 import { ArtistScreen, ArtistSongsScreen, LibraryScreen, RulesScreen, SongScreen, UnmatchedScreen } from "@/screens/detail";
 
-import { ReleasesScreen } from "@/screens/discovery";
-
 import { PlaylistsScreen, PlaylistScreen, SearchScreen, WidgetPlaylistDeepLink } from "@/screens/playlists";
 import { NotificationsPopup, NotificationsScreen } from "@/screens/notifications";
 import { loadNotifications, notificationDisplaySnapshot, subscribeNotifications } from "@/lib/notifications";
@@ -52,6 +49,7 @@ import { loadNotifications, notificationDisplaySnapshot, subscribeNotifications 
 import { DesktopTodayScreen, DesktopOverviewScreen, DesktopTrendScreen, DesktopReleaseYearsScreen } from "@/screens/desktop";
 import { DesktopNavigation, DesktopHeader, desktopPeriodTitle } from "./desktop-shell";
 import { applyAmbientPlaylistPalette, NativeAppBackdrop, NativeMiniPlayer, NowPlayingScreen } from "./native-player";
+import { CyclingModeHost, CyclingModeIcon, openCyclingMode } from "./cycling-mode";
 import {DETAIL_AMBIENT_PREPARE_EVENT,detailAmbientSource} from '@/lib/detail-ambient';
 import { publishNativePlayerSemanticTracks } from '@/lib/native-player-presentation';
 import { nativePlayerSnapshot, setNativePlayerInteractionActive, subscribeNativePlayer } from '@/lib/native-player';
@@ -66,29 +64,63 @@ import { readInterfacePreferences, subscribeInterfacePreferences } from '@/lib/i
 import { readFeatureFlags, subscribeFeatureFlags } from '@/lib/feature-flags';
 import { startLocalStatsSync } from '@/lib/local-stats-sync';
 
+const LazyAlbumScreen = lazy(() => import('@/screens/album').then(m => ({ default: m.AlbumScreen })));
+function AlbumRouteScreen(props: any) {
+  return (
+    <PanelErrorBoundary label="Album" resetKey={props?.c?.id || 'album'}>
+      <Suspense fallback={<LoadingView />}>
+        <LazyAlbumScreen {...props} />
+      </Suspense>
+    </PanelErrorBoundary>
+  );
+}
+const LazyDayReplayScreen = lazy(() => import('@/screens/day-replay').then(m => ({ default: m.DayReplayScreen })));
+function DayReplayRouteScreen(props: any) {
+  return (
+    <PanelErrorBoundary label="Phiên nghe" resetKey={props?.c?.id || 'dayReplay'}>
+      <Suspense fallback={<LoadingView />}>
+        <LazyDayReplayScreen {...props} />
+      </Suspense>
+    </PanelErrorBoundary>
+  );
+}
+const LazyReleasesScreen = lazy(() => import('@/screens/discovery').then(m => ({ default: m.ReleasesScreen })));
+function ReleasesRouteScreen(props: any) {
+  return (
+    <PanelErrorBoundary label="Phát hành" resetKey={props?.c?.screen || 'releases'}>
+      <Suspense fallback={<LoadingView />}>
+        <LazyReleasesScreen {...props} />
+      </Suspense>
+    </PanelErrorBoundary>
+  );
+}
 const LazyInsightsScreen = lazy(() => import('@/screens/insights'));
 function InsightsRouteScreen(props: any) {
   return (
-    <Suspense fallback={<LoadingView />}>
-      <LazyInsightsScreen {...props} />
-    </Suspense>
+    <PanelErrorBoundary label="Insights" resetKey={props?.c?.id || 'insights'}>
+      <Suspense fallback={<LoadingView />}>
+        <LazyInsightsScreen {...props} />
+      </Suspense>
+    </PanelErrorBoundary>
   );
 }
 const LazyMemoriesScreen = lazy(() => import('@/screens/memories'));
 function MemoriesRouteScreen(props: any) {
   return (
-    <Suspense fallback={<LoadingView />}>
-      <LazyMemoriesScreen {...props} />
-    </Suspense>
+    <PanelErrorBoundary label="Ký ức" resetKey={props?.c?.id || 'memories'}>
+      <Suspense fallback={<LoadingView />}>
+        <LazyMemoriesScreen {...props} />
+      </Suspense>
+    </PanelErrorBoundary>
   );
 }
 
 const SCREENS: Record<Screen, (x: any) => JSX.Element> = {
-  album: AlbumScreen, recent: RecentScreen, reconciliation: RecentScreen, dayReplay: DayReplayScreen, insights: InsightsRouteScreen, memories: MemoriesRouteScreen, playlists: PlaylistsScreen, playlist: PlaylistScreen, search: SearchScreen, topPlaylists: TopPlaylistsScreen,
+  album: AlbumRouteScreen, recent: RecentScreen, reconciliation: RecentScreen, dayReplay: DayReplayRouteScreen, insights: InsightsRouteScreen, memories: MemoriesRouteScreen, playlists: PlaylistsScreen, playlist: PlaylistScreen, search: SearchScreen, topPlaylists: TopPlaylistsScreen,
   periodTop: PeriodTopScreen, today: TodayScreen, bestAlbums: BestAlbumsScreen, lovedPlaylists: LovedPlaylistsScreen, top100: Top100Screen, artistsAll: ArtistsAllScreen, trend: TrendScreen,
-  overview: OverviewScreen, releases: ReleasesScreen, settings: LibraryScreen, library: LibraryScreen, unmatched: UnmatchedScreen, rules: RulesScreen, rising: RisingScreen, song: SongScreen, artist: ArtistScreen, artistSongs: ArtistSongsScreen,
+  overview: OverviewScreen, releases: ReleasesRouteScreen, settings: LibraryScreen, library: LibraryScreen, unmatched: UnmatchedScreen, rules: RulesScreen, rising: RisingScreen, song: SongScreen, artist: ArtistScreen, artistSongs: ArtistSongsScreen,
   notifications: NotificationsScreen, releaseYears: DesktopReleaseYearsScreen,
-  trendMonth: TrendScreen, trendYear: TrendScreen, savedReleases: ReleasesScreen,
+  trendMonth: TrendScreen, trendYear: TrendScreen, savedReleases: ReleasesRouteScreen,
   player: NowPlayingScreen,
   widgetPreview: WidgetPreviewScreen,
   overviewLastMonth: DesktopOverviewScreen, overviewThisMonth: DesktopOverviewScreen,
@@ -1021,7 +1053,7 @@ function Shell() {
       <PanePortalProvider target={IPAD_LAYOUT?rightPortalTarget:null}>
       {!immersive && (DESKTOP_SHELL ? <><DesktopNavigation playbackLinks={MAC_DESKTOP?<RandomFavoritePlay sidebar notify={notify} navigation={notificationContext}/>:undefined} back={canBack?back:undefined} footerAction={MAC_DESKTOP?<MacServerSync notify={notify}/>:undefined} today={today} screen={screen} id={id} open={(s,targetId)=>{const k=TABS.indexOf(s);if(k>=0)openTab(k);else navigate(pathOf(s,targetId));}}/>{!MAC_DESKTOP&&<DesktopHeader title={screen==='today'?`${SHORT_WEEKDAYS[dow(today)]}. ${currentDate.d}/${currentDate.m}/${String(currentDate.y).slice(-2)}`:headerTitle} back={canBack?back:undefined} backLabel={backLabel} showTitle={false}/>}</> : <Header className={`app-header app-header-current-title-hidden${p.ptoast?' has-toast':''}${screen==='periodTop'?' period-header':''}`} title={headerTitle} showBackIcon={canBack} backIcon={canBack?<span className="app-header-back-content"><Icon icon="zi-chevron-left"/><span className="app-header-back-a11y">Quay lại </span><span className="app-header-back-label">{backLabel}</span></span>:undefined} onBackClick={back} />)}
       {!MAC_DESKTOP&&!immersive&&searchButton}
-      {!MAC_DESKTOP&&!immersive&&<>{notificationButton}<RandomFavoritePlay notify={notify} navigation={notificationContext}/></>}
+      {!MAC_DESKTOP&&!immersive&&<>{notificationButton}<RandomFavoritePlay notify={notify} navigation={notificationContext}/>{IOS_APP && !IPAD_LAYOUT && <button type="button" className="notification-bell cycling-header-trigger" aria-label="Chế độ Tối giản" title="Chế độ Tối giản" onClick={openCyclingMode}><CyclingModeIcon/></button>}</>}
       {DESKTOP_SHELL && notificationsOpen && <NotificationsPopup c={notificationContext} close={()=>setNotificationsOpen(false)}/>}
       {MAC_DESKTOP ? <ReactRoutes>
           {ROUTES.map(([path, s]) => (
@@ -1040,6 +1072,7 @@ function Shell() {
       {IOS_APP&&screen!=='today'&&<NativeWidgetPlaylistData getContext={getWidgetContext}/>}
       <PlaylistManagementHost notify={notify}/>
       {(IOS_APP || BROWSER_PREVIEW) && !IPAD_LAYOUT && !MAC_DESKTOP && <ShortcutProvider c={notificationContext}><NativeMiniPlayer hidden={immersive} notify={notify} onOpenPlayer={openPlayer}/></ShortcutProvider>}
+      {IOS_APP && !IPAD_LAYOUT && !MAC_DESKTOP && <CyclingModeHost notify={notify}/>}
       {!DESKTOP_SHELL && (!immersive || screen==='player') && <PageSwitcher activeTab={activeTab} screen={screen} today={today} periodListSize={p.periodListSize} openTab={openTab} openPage={openPage} notify={notify}/>}
       {quickMenu&&<QuickShortcutMenu title={quickMenu==='overview'?'Trang Top':quickMenu==='trend'?'Diễn biến':'Sắp ra mắt'} subtitle={quickMenu==='overview'?'Mở nhanh từ Tổng quan':quickMenu==='trend'?'Mở nhanh các tab Diễn biến':'Mở nhanh các tab phát hành'} items={shortcutItems} close={()=>setQuickMenu(null)} open={openShortcut}/>}
       {p.ptoast && <div className={`toast${canBack&&!DESKTOP_SHELL?' has-header-back':''}`}><div>{p.ptoast}</div></div>}

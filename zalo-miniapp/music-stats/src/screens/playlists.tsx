@@ -61,7 +61,7 @@ import { useCurrentNativeSong } from '@/lib/current-native-song';
 import { subscribeAppForeground } from '@/lib/foreground';
 import { getNativeLibrarySnapshot, refreshLocalLibrary } from '@/lib/local-library';
 import { verifiedSearchLibraryTracks, type SearchLibraryTrack } from '@/lib/search-library-enrichment';
-import { playedWithinRecentThreshold } from '@/lib/recent-play';
+import { artworkBlurTierFromValue, playedWithinRecentThreshold } from '@/lib/recent-play';
 import { playlistCountMetadata as buildPlaylistCountMetadata } from '@/lib/playlist-membership';
 import { PlaylistModeMarks, PlaylistName, playlistRuleGroup, type PlaylistRuleGroup } from '@/components/playlist-name';
 import { PlaylistOverlapSection } from '@/components/playlist-overlap';
@@ -382,18 +382,21 @@ export function SearchScreen({vm,c}:P) {
   };
   useEffect(()=>{
     if(source!=='apple' || query.trim().length<2){setAppleResult(null);setAppleError('');setAppleBusy(false);return;}
-    let active=true;setAppleBusy(true);setAppleError('');
-    const currentLibrary=async()=>{
-      const [canonical,native]=await Promise.all([
-        getSavedData(`/library/search?q=${encodeURIComponent(query)}&limit=50`).catch(()=>({songs:[]})),
-        Promise.resolve(getNativeLibrarySnapshot() || refreshLocalLibrary()).catch(()=>[]),
-      ]);
-      return verifiedSearchLibraryTracks(query,Array.isArray(canonical?.songs)?canonical.songs:[],Array.isArray(native)?native:[]);
-    };
+    let active=true;
+    setAppleBusy(true);setAppleError('');
     setAppleResult(null);
-    void currentLibrary().then(rows=>{if(active)setAppleLibrary({query,rows});});
-    void searchAppleMusic(query).then(value=>{if(active)setAppleResult(value);}).catch(error=>{if(active)setAppleError(error instanceof Error?error.message:'Chưa tìm được trên Apple Music.');}).finally(()=>{if(active)setAppleBusy(false);});
-    return()=>{active=false;};
+    const timer=window.setTimeout(()=>{
+      const currentLibrary=async()=>{
+        const [canonical,native]=await Promise.all([
+          getSavedData(`/library/search?q=${encodeURIComponent(query)}&limit=50`).catch(()=>({songs:[]})),
+          Promise.resolve(getNativeLibrarySnapshot() || refreshLocalLibrary()).catch(()=>[]),
+        ]);
+        return verifiedSearchLibraryTracks(query,Array.isArray(canonical?.songs)?canonical.songs:[],Array.isArray(native)?native:[]);
+      };
+      void currentLibrary().then(rows=>{if(active)setAppleLibrary({query,rows});});
+      void searchAppleMusic(query).then(value=>{if(active)setAppleResult(value);}).catch(error=>{if(active)setAppleError(error instanceof Error?error.message:'Chưa tìm được trên Apple Music.');}).finally(()=>{if(active)setAppleBusy(false);});
+    },250);
+    return()=>{active=false;window.clearTimeout(timer);};
   },[source,query]);
   useEffect(()=>{
     const focus=()=>{
@@ -426,11 +429,7 @@ export function SearchScreen({vm,c}:P) {
     const verified=appleLibrary.query===query?appleLibrary.rows:[];
     return source==='apple'&&query.trim()&&appleResult?buildAppleSearchItems(query,data,appleResult,exactWord,(kind,value)=>{
     if(kind==='Nghệ sĩ'){
-      if(value.external&&value.url)void (async()=>{
-        if(await openAppleMusicInNativeApp(value.url))return;
-        if(typeof window!=='undefined')window.open(value.url,'_blank','noopener,noreferrer');
-      })();
-      else c.go('artist',value.name);
+      c.go('artist',value.name);
     } else {
       void openSongDetail(value);
     }
@@ -1403,14 +1402,14 @@ function PlaylistSong({streamMetric,playlistId,playlistName,playlistSize,track,f
   const externalArtwork=track.persistentId
     ? artwork[track.persistentId] || nativePlayerArtworkUrl(track.persistentId)
     : undefined;
-  const visibleMetadata=includedPlaylistCount>0?[...metadata,playlistCountMetadata]:metadata;
+  const rowMetadata=(includedPlaylistCount>0?[...metadata,playlistCountMetadata]:metadata).filter((item:any)=>item&&item.title!=='Lần nghe cuối');
   const content=<>
     <div className="song-artwork"><Thumb ini={ini(track.title)} img={owned ? artwork[owned.id] : externalArtwork} size={46}/><ArtworkRank rank={owned?.allTimeRank} change={owned?.allTimeChange} comparison={owned?.allTimeComparison} /></div>
     <div className="song-copy">
-      <SongTitle trackId={owned?.id ? String(owned.id) : undefined} title={track.title} tone={outsideLibrary?'outside-library':'gray'} items={visibleMetadata}/>
+      <SongTitle trackId={owned?.id ? String(owned.id) : undefined} title={track.title} tone={outsideLibrary?'outside-library':'gray'} items={rowMetadata}/>
       <div className="song-album-line">
         <div className="song-album song-inline-artist ell tone-gray" aria-description={track.artist}>{track.artist}</div>
-        <MusicMetadata items={visibleMetadata}/><SongFileIndicator track={track}/>
+        <MusicMetadata items={rowMetadata}/><SongFileIndicator track={track}/>
       </div>
     </div>
     {streamMetric || (mode!=='local' ? <LastfmTrackMetrics artist={track.artist||track.albumArtist||''} title={track.title} trackId={owned?.id} disabled={mode==='waiting'} outsideLibrary={outsideLibrary} addToLibrary={outsideLibrary?{query:{kind:'song',artist:track.artist||track.albumArtist||'',title:track.title,album:track.album},notify:c.ptoast}:undefined} />
@@ -1420,8 +1419,9 @@ function PlaylistSong({streamMetric,playlistId,playlistName,playlistSize,track,f
     .map(playlistLastPlayedSeconds)
     .filter(Number.isFinite)
     .sort((a,b)=>b-a)[0];
-  const isRecentlyPlayed=playedWithinRecentThreshold(recentLastPlayed);
-  const rowClass=`row song-row song-artwork-soft-focus${isCurrentNativeSong?' is-current-native-song':''}${isRecentlyPlayed?' is-recently-played-song':''}`;
+  const artworkBlurTier=artworkBlurTierFromValue(recentLastPlayed);
+  const isRecentlyPlayed=artworkBlurTier==='clear';
+  const rowClass=`row song-row song-artwork-soft-focus artwork-blur-${artworkBlurTier}${isCurrentNativeSong?' is-current-native-song':''}${isRecentlyPlayed?' is-recently-played-song':''}`;
   if(track.missing)return <div className={rowClass}>{content}</div>;
   return <AppleMusicArtwork rowActions tapMenu className={`${rowClass} similar-track${track.disliked?' song-disliked':''}`} query={{kind:'song',artist:track.artist||track.albumArtist||'',title:track.title,album:track.album}} notify={c.ptoast} lazy shortcut={songShortcut({title:track.title,artist:track.artist||track.albumArtist||'',album:track.album,outsideLibrary,disliked:track.disliked,applePid:track.persistentId,bonusSource:{kind:'playlist',id:playlistId,sourceIndex,occurrenceKey:`playlist:${playlistId}:${sourceIndex}`},queueContext:{kind:'playlist',playlistId,label:playlistName,itemCount:playlistSize,index,excludedPersistentIds}})}>{content}</AppleMusicArtwork>;
 }

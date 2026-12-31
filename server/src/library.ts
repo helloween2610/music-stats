@@ -10,7 +10,7 @@ import { completeSongRankHistory } from "./history";
 export async function librarySummary(env: Env) {
   const res = await env.DB.batch<any>([
     env.DB.prepare("SELECT SUM(in_library) AS tracks, MAX(date_added) AS last_added, MAX(updated_at) AS updated_at FROM tracks"),
-    env.DB.prepare("SELECT key, value, updated_at FROM sync_state"),
+    env.DB.prepare("SELECT key, value, updated_at FROM sync_state WHERE key <> 'playlist_snapshot'"),
     env.DB.prepare(
       `SELECT COUNT(*) AS plays, COUNT(DISTINCT lower(artist) || '|' || lower(title)) AS songs
        FROM plays WHERE track_id IS NULL AND source = 'lastfm'`,

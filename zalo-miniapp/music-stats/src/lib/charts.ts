@@ -230,6 +230,8 @@ export function songHistoryChart(plays: number[], ranks: (number | null)[], labe
   const playColor = o.playColor || "var(--song-history-plays)";
   const rankColor = o.rankColor || "var(--song-history-rank)";
   const secondaryColor = o.secondaryColor || "var(--text3)";
+  const affinityRanks: (number | null)[] = Array.isArray(o.affinityRanks) ? o.affinityRanks : [];
+  const affinityColor = o.affinityColor || "#c4b5fd";
   const k: ReactNode[] = [];
   for (let i = 0; i <= 2; i++) {
     const y = bot - ((bot - top) * i) / 2;
@@ -277,6 +279,21 @@ export function songHistoryChart(plays: number[], ranks: (number | null)[], labe
     k.push(h("circle", { cx: X(i), cy: rankY(rank), r: i === o.sel ? 4.2 : 2.2, style: { fill: rankColor, stroke: i === o.sel ? "var(--surface)" : "none", strokeWidth: 2 } }, h("title", null, `${labels[i]} · hạng #${rank}`)));
   });
   flushRanks();
+  if (affinityRanks.length) {
+    let affPoints: string[] = [];
+    const flushAff = () => {
+      if (affPoints.length > 1) {
+        k.push(h("polyline", { points: affPoints.join(" "), style: { fill: "none", stroke: affinityColor, strokeWidth: 1.8, strokeLinejoin: "round", strokeLinecap: "round", opacity: 0.9 } }));
+      }
+      affPoints = [];
+    };
+    affinityRanks.forEach((aRank, i) => {
+      if (aRank == null || !Number.isFinite(aRank) || aRank <= 0) { flushAff(); return; }
+      affPoints.push(`${X(i)},${rankY(aRank)}`);
+      k.push(h("circle", { cx: X(i), cy: rankY(aRank), r: i === o.sel ? 4 : 1.8, style: { fill: affinityColor, stroke: i === o.sel ? "var(--surface)" : "none", strokeWidth: 1.8 } }, h("title", null, `${labels[i]} · yêu thích #${aRank}`)));
+    });
+    flushAff();
+  }
   if (o.sel != null) {
     k.push(h("line", { x1: X(o.sel), x2: X(o.sel), y1: top - 4, y2: bot, style: { stroke: "var(--text3)", strokeDasharray: "3 3" } }));
     k.push(h("circle", { cx: X(o.sel), cy: playY(plays[o.sel] || 0), r: 4.5, style: { fill: playColor, stroke: "var(--surface)", strokeWidth: 2 } }));

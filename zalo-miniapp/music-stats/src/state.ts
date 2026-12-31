@@ -107,7 +107,7 @@ export type UI = {
   albumFilter: string;
   albumRankAsOf: string;
   albumSort: "Giờ nghe" | "Lượt" | "Lịch sử" | "Nghe liên tiếp";
-  songView: "Danh sách" | "Lịch sử" | "Nghe liên tiếp";
+  songView: "Danh sách" | "Yêu thích" | "Lịch sử" | "Nghe liên tiếp";
   sort: "Giờ nghe" | "Điểm" | "Lượt" | "Lịch sử" | "Nghe liên tiếp";
   scope: string;
   open: number;

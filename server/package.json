@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "dev:local": "wrangler dev --local --port 8787 --ip 127.0.0.1",
+    "db:sync:local": "bash scripts/sync-local-d1.sh",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply music-stats --local",

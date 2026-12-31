@@ -170,8 +170,9 @@ const LABELS_STORAGE_KEY = 'music_stats_era_labels_v1';
 
 export function readEraCustomLabels(): Record<string, EraCustomLabel> {
   try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(LABELS_STORAGE_KEY);
+    const ls = (globalThis as { localStorage?: { getItem(k: string): string | null } }).localStorage;
+    if (ls) {
+      const raw = ls.getItem(LABELS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') return parsed;
@@ -201,8 +202,9 @@ export function saveEraCustomLabel(
     };
   }
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(LABELS_STORAGE_KEY, JSON.stringify(all));
+    const ls = (globalThis as { localStorage?: { setItem(k: string, v: string): void } }).localStorage;
+    if (ls) {
+      ls.setItem(LABELS_STORAGE_KEY, JSON.stringify(all));
     }
   } catch {}
   return all;

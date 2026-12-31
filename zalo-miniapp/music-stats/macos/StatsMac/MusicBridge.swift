@@ -3381,6 +3381,117 @@ final class MacMusicBridgeServer {
                         lastfmFrom: params["lastfmFrom"] ?? "2024-12-02"
                     ) ?? NSNull())
                 }
+                if action == "affinity-current" {
+                    return .json(CloudPlayStore.shared.localCurrentAffinity(
+                        asOf: params["asOf"] ?? "9999-12-31"
+                    ))
+                }
+                if action == "affinity-alltime" {
+                    return .json(CloudPlayStore.shared.localAllTimeAffinity(
+                        asOf: params["asOf"] ?? "9999-12-31",
+                        lastfmFrom: params["lastfmFrom"] ?? "2024-12-02"
+                    ))
+                }
+                if action == "affinity-history" {
+                    return .json(CloudPlayStore.shared.localAffinityHistory(
+                        trackID: params["trackId"] ?? "",
+                        asOf: params["asOf"] ?? "9999-12-31",
+                        lastfmFrom: params["lastfmFrom"] ?? "2024-12-02"
+                    ))
+                }
+                if action == "lifecycle-data" {
+                    return .json(CloudPlayStore.shared.localLifecycleData(
+                        asOf: params["asOf"] ?? "9999-12-31",
+                        entityId: params["entityId"]
+                    ))
+                }
+                if action == "day-plays" {
+                    return .json(CloudPlayStore.shared.localDayPlays(date: params["date"] ?? ""))
+                }
+                if action == "range-plays" {
+                    return .json(CloudPlayStore.shared.localRangePlays(
+                        from: params["from"] ?? "",
+                        to: params["to"] ?? "",
+                        asOf: params["asOf"] ?? "9999-12-31"
+                    ))
+                }
+                if action == "calendar-days" {
+                    return .json(CloudPlayStore.shared.localCalendarDays(
+                        from: params["from"] ?? "",
+                        to: params["to"] ?? "",
+                        asOf: params["asOf"] ?? "9999-12-31",
+                        mode: params["mode"],
+                        q: params["q"],
+                        artist: params["artist"],
+                        trackId: params["trackId"]
+                    ))
+                }
+                if action == "personal-records-data" {
+                    return .json(CloudPlayStore.shared.localPersonalRecordsData(
+                        asOf: params["asOf"] ?? "9999-12-31"
+                    ))
+                }
+                if action == "bonus-dashboard-data" {
+                    return .json(CloudPlayStore.shared.localBonusDashboardData(
+                        from: params["from"] ?? "",
+                        to: params["to"] ?? "",
+                        asOf: params["asOf"] ?? "9999-12-31",
+                        lastfmFrom: params["lastfmFrom"] ?? "2024-12-02",
+                        trackId: params["trackId"]
+                    ))
+                }
+                if action == "eras-input" {
+                    return .json(CloudPlayStore.shared.localErasInput(
+                        asOf: params["asOf"] ?? "9999-12-31"
+                    ))
+                }
+                if action == "longevity-data" {
+                    return .json(CloudPlayStore.shared.localLongevityData(
+                        asOf: params["asOf"] ?? "9999-12-31"
+                    ))
+                }
+                if action == "on-this-day" {
+                    let dates = (params["targetDates"] ?? "").split(separator: ",").map(String.init)
+                    return .json(CloudPlayStore.shared.localOnThisDay(
+                        anchorDate: params["anchorDate"] ?? "",
+                        asOf: params["asOf"] ?? "9999-12-31",
+                        targetDates: dates
+                    ))
+                }
+                if action == "on-this-month" {
+                    return .json(CloudPlayStore.shared.localOnThisMonth(
+                        anchorYear: params["anchorYear"].flatMap(Int.init) ?? 2026,
+                        month: params["month"].flatMap(Int.init) ?? 1,
+                        asOf: params["asOf"] ?? "9999-12-31"
+                    ))
+                }
+                if action == "music-story-data" {
+                    return .json(CloudPlayStore.shared.localMusicStoryData(
+                        from: params["from"] ?? "",
+                        to: params["to"] ?? "",
+                        compareFrom: params["compareFrom"] ?? "",
+                        compareTo: params["compareTo"] ?? ""
+                    ))
+                }
+                if action == "simulator-input" {
+                    return .json(CloudPlayStore.shared.localSimulatorInput(
+                        mode: params["mode"] ?? "at",
+                        asOf: params["asOf"] ?? "9999-12-31",
+                        lastfmFrom: params["lastfmFrom"] ?? "2024-12-02"
+                    ))
+                }
+                if action == "world-map" {
+                    return .json(CloudPlayStore.shared.localWorldMap(
+                        from: params["from"],
+                        to: params["to"]
+                    ))
+                }
+                if action == "track-hours" {
+                    return .json(CloudPlayStore.shared.localTrackHours(
+                        asOf: params["asOf"] ?? "9999-12-31",
+                        lastfmFrom: params["lastfmFrom"] ?? "2024-12-02"
+                    ))
+                }
                 if action == "artist-history" {
                     return .json(CloudPlayStore.shared.localArtistHistory(
                         asOf: params["asOf"] ?? "9999-12-31",

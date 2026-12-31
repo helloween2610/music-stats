@@ -47,7 +47,21 @@ import {
 import { allTimeSql, type AllTimeMode } from "./alltime";
 import { getAllTimeRankingSettings } from "./alltimeRankingSettings";
 import { currentDataGeneration } from "./cache";
-import { SLEEP_PREFIX, normalizeSleepContext } from "./sleepListening";
+import { SLEEP_PREFIX, normalizeSleepContext, sleepCreditSQL } from "./sleepListening";
+import {
+  activeYearsPoints,
+  allTimeAffinityWeight,
+  computeAllTimeAffinity,
+  listeningSpanPoints,
+  progressiveLongevityPoints,
+  type AllTimeAffinityInput,
+  type AllTimeEraWindow,
+} from "../../shared/alltime-affinity";
+import {
+  computeCachedWeeklyMusicalEras,
+  ERA_WEEKLY_ALGORITHM_VERSION,
+  type EraWeekInput,
+} from "../../zalo-miniapp/music-stats/src/lib/musical-eras";
 import type { Env } from "./index";
 
 async function playRows(env: Env, options: { limit?: number; pendingOnly?: boolean }) {
@@ -724,9 +738,11 @@ export async function currentAffinityPlays(env: Env, asOf: string) {
             COALESCE(t.album, p.album) AS track_album,
             t.apple_pid,
             COALESCE(t.duration_s, 0) AS duration_s,
-            COALESCE(t.rank_weight, 1) AS rank_weight
+            COALESCE(t.rank_weight, 1) AS rank_weight,
+            CASE WHEN sp.key IS NOT NULL THEN COALESCE(json_extract(sp.value, '$.mode'), 'sleep') ELSE 'normal' END AS listening_context
      FROM plays p
      LEFT JOIN tracks t ON t.id = p.track_id
+     LEFT JOIN settings sp ON sp.key = 'sleep-play:v1:' || p.id AND json_extract(sp.value, '$.revokedAt') IS NULL
      WHERE p.play_date >= ?1 AND p.play_date <= ?2
        AND (p.source <> 'lastfm' OR (
          NOT EXISTS (
@@ -753,6 +769,744 @@ export async function currentAffinityPlays(env: Env, asOf: string) {
     to: asOf,
     earliestDataDate: "2024-04-01",
     rows: results || [],
+  };
+}
+
+function isoDayNum(iso: string): number | null {
+  const ms = Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
+  return Number.isFinite(ms) ? Math.round(ms / 86_400_000) : null;
+}
+
+function isoWeekMonday(isoDate: string): string {
+  const ms = Date.parse(`${isoDate.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return isoDate.slice(0, 10);
+  const d = new Date(ms);
+  const dow = (d.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
+  return new Date(ms - dow * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Derive confirmed auto-detected Musical Eras directly in memory from the already-fetched
+ * daily track aggregate rows (0 extra D1 queries — eliminates the 10-query `musicalErasInput` scan).
+ */
+function buildConfirmedEraWindowsFromDaily(
+  dailyRows: Array<{ tid: string; date: string; rawPlays: number }>,
+  trackInfoById: Map<string, { title: string; artist: string; durS: number }>,
+  asOf: string,
+): AllTimeEraWindow[] {
+  try {
+    interface WeekBucket {
+      week: string;
+      startDate: string;
+      endDate: string;
+      totalPlays: number;
+      durationSeconds: number;
+      days: Set<string>;
+      artists: Map<string, { plays: number; durationSeconds: number }>;
+      songs: Map<string, { trackId: string; title: string; artist: string; plays: number; durationSeconds: number }>;
+    }
+    const weeksMap = new Map<string, WeekBucket>();
+    for (const r of dailyRows) {
+      if (r.rawPlays <= 0 || r.date.length < 10) continue;
+      const info = trackInfoById.get(r.tid);
+      if (!info) continue;
+      const wk = isoWeekMonday(r.date);
+      let wb = weeksMap.get(wk);
+      if (!wb) {
+        wb = {
+          week: wk,
+          startDate: r.date,
+          endDate: r.date,
+          totalPlays: 0,
+          durationSeconds: 0,
+          days: new Set(),
+          artists: new Map(),
+          songs: new Map(),
+        };
+        weeksMap.set(wk, wb);
+      }
+      if (r.date < wb.startDate) wb.startDate = r.date;
+      if (r.date > wb.endDate) wb.endDate = r.date;
+      const dur = r.rawPlays * info.durS;
+      wb.totalPlays += r.rawPlays;
+      wb.durationSeconds += dur;
+      wb.days.add(r.date);
+      const artistName = info.artist || "Unknown";
+      const a = wb.artists.get(artistName);
+      if (a) { a.plays += r.rawPlays; a.durationSeconds += dur; }
+      else wb.artists.set(artistName, { plays: r.rawPlays, durationSeconds: dur });
+      const s = wb.songs.get(r.tid);
+      if (s) { s.plays += r.rawPlays; s.durationSeconds += dur; }
+      else wb.songs.set(r.tid, { trackId: r.tid, title: info.title, artist: artistName, plays: r.rawPlays, durationSeconds: dur });
+    }
+
+    const currentWeek = isoWeekMonday(asOf);
+    const weeks: EraWeekInput[] = [...weeksMap.values()]
+      .sort((a, b) => a.week.localeCompare(b.week))
+      .map(wb => ({
+        week: wb.week,
+        startDate: wb.startDate,
+        endDate: wb.endDate,
+        totalPlays: wb.totalPlays,
+        activeDays: wb.days.size,
+        durationSeconds: wb.durationSeconds,
+        provisional: wb.week === currentWeek,
+        artists: [...wb.artists.entries()]
+          .map(([artist, v]) => ({ artist, plays: v.plays, durationSeconds: v.durationSeconds }))
+          .sort((a, b) => b.durationSeconds - a.durationSeconds || b.plays - a.plays),
+        songs: [...wb.songs.values()]
+          .sort((a, b) => b.plays - a.plays || b.durationSeconds - a.durationSeconds),
+      }));
+
+    if (!weeks.length) return [];
+    const cacheKey = `${ERA_WEEKLY_ALGORITHM_VERSION}:aff:${weeks[0].startDate}:${weeks[weeks.length - 1].endDate}:${weeks.length}:${Math.round(weeks.reduce((s, w) => s + w.totalPlays, 0))}`;
+    const result = computeCachedWeeklyMusicalEras(cacheKey, weeks);
+    const windows: AllTimeEraWindow[] = [];
+    for (const seg of result?.segments || []) {
+      if (seg.kind !== "era") continue;
+      const startDate = seg.startDate || `${seg.startMonth}-01`;
+      const endDate = seg.endDate || `${seg.endMonth}-31`;
+      const top10TrackIds = (seg.topSongs || [])
+        .slice(0, 10)
+        .map(s => String(s.trackId || "").trim())
+        .filter(Boolean);
+      windows.push({
+        id: seg.id,
+        startDate,
+        endDate,
+        top10TrackIds,
+        signatureTrackId: top10TrackIds[0] || null,
+      });
+    }
+    return windows;
+  } catch {
+    return [];
+  }
+}
+
+const AFFINITY_DAILY_PLAYS_SQL = `
+  WITH canonical AS (
+    SELECT p.id, p.track_id, p.play_date, p.start_reason, p.source_position,
+           CASE WHEN sp.key IS NOT NULL THEN COALESCE(json_extract(sp.value, '$.mode'), 'sleep') ELSE 'normal' END AS ctx
+    FROM plays p
+    LEFT JOIN settings sp ON sp.key = 'sleep-play:v1:' || p.id AND json_extract(sp.value, '$.revokedAt') IS NULL
+    WHERE p.track_id IS NOT NULL AND p.play_date <= ?1
+      AND (p.source <> 'lastfm' OR (
+        NOT EXISTS (
+          SELECT 1 FROM plays n WHERE n.source = 'native' AND n.play_date = p.play_date
+            AND n.lastfm_uts IS NOT NULL AND n.lastfm_uts = COALESCE(p.lastfm_uts, p.played_at)
+        ) AND NOT EXISTS (
+          SELECT 1 FROM plays n WHERE n.source = 'native' AND n.play_date = p.play_date
+            AND lower(trim(n.artist)) = lower(trim(p.artist))
+            AND lower(trim(n.title)) = lower(trim(p.title))
+            AND n.played_at BETWEEN COALESCE(p.lastfm_uts, p.played_at) - 180
+                                AND COALESCE(p.lastfm_uts, p.played_at) + 180
+        )
+      ))
+  )
+  SELECT track_id, play_date,
+         COUNT(*) AS raw_plays,
+         SUM(CASE ctx WHEN 'sleep' THEN 0.2 WHEN 'read' THEN 0.5 ELSE 1.0 END) AS weighted_plays,
+         SUM(CASE WHEN ctx = 'sleep' THEN 0 ELSE 1 END) AS non_sleep_plays,
+         SUM(CASE WHEN ctx NOT IN ('sleep','read') AND start_reason IS NOT NULL AND trim(start_reason) <> '' THEN 1 ELSE 0 END) AS known_intent_plays,
+         SUM(CASE WHEN ctx NOT IN ('sleep','read')
+                   AND (start_reason = 'selected_play' OR (start_reason = 'selected_play_from_here' AND COALESCE(source_position, 0) > 0))
+                  THEN 1 ELSE 0 END) AS intent_plays
+  FROM canonical
+  GROUP BY track_id, play_date
+  ORDER BY track_id ASC, play_date ASC
+`;
+
+/**
+ * All-time Affinity V2 (0–100) — read-only 7-criteria score independent of official Level rankings,
+ * Bonus/Inactivity, and `rank_snapshots`. Uses a single 2-query D1 batch (zero extra era queries).
+ */
+export async function allTimeAffinitySummary(env: Env, asOf: string) {
+  const monthStart = `${asOf.slice(0, 7)}-01`;
+  const prevMonthEnd = addDays(monthStart, -1);
+
+  const [tracksRes, dailyRes] = await env.DB.batch<any>([
+    env.DB.prepare(
+      `SELECT id, title, COALESCE(album_artist, artist) AS artist, album, apple_pid,
+              COALESCE(duration_s, 0) AS duration_s,
+              COALESCE(plays_to_12_2024, 0) AS plays_to_12_2024,
+              COALESCE(rank_weight_override, rank_weight_custom, rank_weight, 1) AS rank_weight,
+              COALESCE(no_rating, 0) AS no_rating
+       FROM tracks
+       WHERE COALESCE(no_rating, 0) = 0
+         AND COALESCE(title, '') NOT LIKE '%archive%'
+         AND COALESCE(album, '') NOT LIKE '%archive%'
+         AND COALESCE(comments, '') NOT LIKE '%archive%'
+         AND COALESCE(genre, '') NOT LIKE '%NHAC%'
+         AND COALESCE(genre, '') NOT LIKE '%nhạc%'
+         AND COALESCE(genre, '') NOT LIKE '%Nhạc%'
+         AND COALESCE(genre, '') NOT LIKE '%PIANO%'`,
+    ),
+    env.DB.prepare(AFFINITY_DAILY_PLAYS_SQL).bind(asOf),
+  ]);
+
+  const dailyRows = (dailyRes.results || []).map((r: any) => ({
+    tid: String(r.track_id),
+    date: String(r.play_date || "").slice(0, 10),
+    rawPlays: Number(r.raw_plays || 0),
+    wPlays: Number(r.weighted_plays || 0),
+    nonSleep: Number(r.non_sleep_plays || 0),
+    knownIntent: Number(r.known_intent_plays || 0),
+    intent: Number(r.intent_plays || 0),
+  }));
+
+  const trackInfoById = new Map<string, { title: string; artist: string; durS: number }>();
+  for (const t of tracksRes.results || []) {
+    trackInfoById.set(String(t.id), {
+      title: String(t.title || ""),
+      artist: String(t.artist || ""),
+      durS: Number(t.duration_s || 0),
+    });
+  }
+  const eraWindows = buildConfirmedEraWindowsFromDaily(dailyRows, trackInfoById, asOf);
+
+  const buildInputs = (cutoffDate: string): AllTimeAffinityInput[] => {
+    const cutoff90d = addDays(cutoffDate, -89);
+    const cutoff30d = addDays(cutoffDate, -29);
+    const refDay = isoDayNum(cutoffDate);
+    const eligibleEras = eraWindows.filter(e => e.startDate <= cutoffDate);
+
+    interface TrackAgg {
+      weightedSince: number;
+      monthWeighted: Map<string, number>;
+      activeMonths: Set<number>;
+      yearMonths: Map<string, Set<string>>;
+      lastNonSleepDay: number | null;
+      lastNonSleepDate: string | null;
+      rediscoveryReturns: number;
+      plays30d: number;
+      plays90d: number;
+      intentPlays: number;
+      intentDays: number;
+      intentMonths: Set<string>;
+      knownIntentPlays: number;
+      eraPlays: Map<string, { plays: number; days: number }>;
+    }
+    const aggByTrack = new Map<string, TrackAgg>();
+
+    for (const r of dailyRows) {
+      if (r.date > cutoffDate || r.date.length < 10) continue;
+      let agg = aggByTrack.get(r.tid);
+      if (!agg) {
+        agg = {
+          weightedSince: 0,
+          monthWeighted: new Map(),
+          activeMonths: new Set(),
+          yearMonths: new Map(),
+          lastNonSleepDay: null,
+          lastNonSleepDate: null,
+          rediscoveryReturns: 0,
+          plays30d: 0,
+          plays90d: 0,
+          intentPlays: 0,
+          intentDays: 0,
+          intentMonths: new Set(),
+          knownIntentPlays: 0,
+          eraPlays: new Map(),
+        };
+        aggByTrack.set(r.tid, agg);
+      }
+
+      const ym = r.date.slice(0, 7);
+      if (r.wPlays > 0) {
+        agg.monthWeighted.set(ym, (agg.monthWeighted.get(ym) || 0) + r.wPlays);
+        if (r.date >= env.LASTFM_FROM) agg.weightedSince += r.wPlays;
+        if (r.date >= cutoff90d) agg.plays90d += r.wPlays;
+        if (r.date >= cutoff30d) agg.plays30d += r.wPlays;
+      }
+
+      if (r.nonSleep > 0) {
+        const y = Number(ym.slice(0, 4));
+        const m = Number(ym.slice(5, 7));
+        if (Number.isFinite(y) && Number.isFinite(m)) {
+          agg.activeMonths.add(y * 12 + (m - 1));
+          const yr = ym.slice(0, 4);
+          let ymSet = agg.yearMonths.get(yr);
+          if (!ymSet) { ymSet = new Set(); agg.yearMonths.set(yr, ymSet); }
+          ymSet.add(ym);
+        }
+        const dNum = isoDayNum(r.date);
+        if (dNum != null) {
+          if (agg.lastNonSleepDay != null && dNum - agg.lastNonSleepDay >= 90) {
+            agg.rediscoveryReturns += 1;
+          }
+          agg.lastNonSleepDay = dNum;
+          agg.lastNonSleepDate = r.date;
+        }
+        for (const era of eligibleEras) {
+          if (r.date >= era.startDate && r.date <= era.endDate) {
+            let ep = agg.eraPlays.get(era.id);
+            if (!ep) { ep = { plays: 0, days: 0 }; agg.eraPlays.set(era.id, ep); }
+            ep.plays += r.nonSleep;
+            ep.days += 1;
+          }
+        }
+      }
+
+      if (r.knownIntent > 0) agg.knownIntentPlays += r.knownIntent;
+      if (r.intent > 0) {
+        agg.intentPlays += r.intent;
+        agg.intentDays += 1;
+        agg.intentMonths.add(ym);
+      }
+    }
+
+    const top10CountByTrack = new Map<string, number>();
+    const sigTracks = new Set<string>();
+    for (const era of eligibleEras) {
+      for (const tid of era.top10TrackIds) {
+        top10CountByTrack.set(tid, (top10CountByTrack.get(tid) || 0) + 1);
+      }
+      if (era.signatureTrackId) sigTracks.add(era.signatureTrackId);
+    }
+
+    const list: AllTimeAffinityInput[] = [];
+    for (const t of tracksRes.results || []) {
+      const tid = String(t.id);
+      const baseline = Number(t.plays_to_12_2024 || 0);
+      const durS = Number(t.duration_s || 0);
+      const agg = aggByTrack.get(tid);
+      const effectivePlays = baseline + (agg?.weightedSince ?? 0);
+      if (effectivePlays < 5) continue;
+      const effectiveHours = (effectivePlays * durS) / 3600;
+
+      const sortedMonths = agg ? [...agg.activeMonths].sort((a, b) => a - b) : [];
+      const spanMonths = sortedMonths.length >= 2 ? sortedMonths[sortedMonths.length - 1] - sortedMonths[0] : 0;
+      let maxConsecutiveMonths = sortedMonths.length > 0 ? 1 : 0;
+      let curRun = maxConsecutiveMonths;
+      for (let i = 1; i < sortedMonths.length; i++) {
+        if (sortedMonths[i] === sortedMonths[i - 1] + 1) {
+          curRun += 1;
+          if (curRun > maxConsecutiveMonths) maxConsecutiveMonths = curRun;
+        } else {
+          curRun = 1;
+        }
+      }
+
+      let qualifiedYears = 0;
+      if (agg) {
+        for (const s of agg.yearMonths.values()) {
+          if (s.size >= 3) qualifiedYears += 1;
+        }
+      }
+
+      const monthVals = agg ? [...agg.monthWeighted.values()].sort((a, b) => b - a) : [];
+      const top3MonthPlays: [number, number, number] = [monthVals[0] ?? 0, monthVals[1] ?? 0, monthVals[2] ?? 0];
+
+      let activeEraCount = 0;
+      if (agg) {
+        for (const ep of agg.eraPlays.values()) {
+          if (ep.plays >= 3 && ep.days >= 2) activeEraCount += 1;
+        }
+      }
+
+      const daysSinceLastPlay =
+        agg?.lastNonSleepDay != null && refDay != null
+          ? Math.max(0, refDay - agg.lastNonSleepDay)
+          : 9999;
+
+      list.push({
+        trackId: tid,
+        title: String(t.title || ""),
+        artist: String(t.artist || ""),
+        album: t.album ? String(t.album) : null,
+        persistentId: t.apple_pid ? String(t.apple_pid) : null,
+        durationSeconds: durS,
+        baselinePlays: baseline,
+        effectivePlays,
+        effectiveHours,
+        activeMonths: sortedMonths.length,
+        activeYears: agg?.yearMonths.size ?? 0,
+        qualifiedYears,
+        spanMonths,
+        maxMonthPlays: top3MonthPlays[0],
+        top3MonthPlays,
+        gapReturns: agg?.rediscoveryReturns ?? 0,
+        maxConsecutiveMonths,
+        plays30d: agg?.plays30d ?? 0,
+        plays90d: agg?.plays90d ?? 0,
+        daysSinceLastPlay,
+        lastPlayDate: agg?.lastNonSleepDate ?? null,
+        rankWeight: Number(t.rank_weight ?? 1),
+        intentPlays: agg?.intentPlays ?? 0,
+        intentDays: agg?.intentDays ?? 0,
+        intentMonths: agg?.intentMonths.size ?? 0,
+        knownIntentPlays: agg?.knownIntentPlays ?? 0,
+        activeEraCount,
+        top10EraCount: top10CountByTrack.get(tid) ?? 0,
+        hasSignatureSong: sigTracks.has(tid),
+      });
+    }
+    return list;
+  };
+
+  const ranked = computeAllTimeAffinity(buildInputs(asOf));
+  const prevRanked = computeAllTimeAffinity(buildInputs(prevMonthEnd));
+  const prevByTrack = new Map(prevRanked.map((it, idx) => [it.trackId, { item: it, rank: idx + 1 }]));
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+
+  const top50 = ranked.slice(0, 50).map(item => {
+    const prevEntry = prevByTrack.get(item.trackId);
+    if (!prevEntry) return { ...item, scoreDelta: null, prevRank: null };
+    const prev = prevEntry.item;
+    const prevCompByKey = new Map(prev.components.map(c => [c.key, c.contribution]));
+    return {
+      ...item,
+      scoreDelta: round1(item.displayScore - prev.displayScore),
+      prevRank: prevEntry.rank,
+      components: item.components.map(c => {
+        const pVal = prevCompByKey.get(c.key);
+        return {
+          ...c,
+          contributionDelta: pVal != null ? round1(c.contribution - pVal) : null,
+        };
+      }),
+    };
+  });
+
+  return {
+    schemaVersion: 3,
+    asOf,
+    previousAsOf: prevMonthEnd,
+    totalEligible: ranked.length,
+    items: top50,
+  };
+}
+
+/**
+ * Monthly All-time Affinity V2 rank history for a single track (used on Song Detail's monthly chart).
+ * Evaluates exact cross-library V2 7-criterion rankings month-by-month from a single D1 batch query.
+ */
+export async function songAllTimeAffinityHistory(env: Env, trackId: string, asOf: string) {
+  const [tracksRes, dailyRes] = await env.DB.batch<any>([
+    env.DB.prepare(
+      `SELECT id, title, COALESCE(album_artist, artist) AS artist, album, apple_pid,
+              COALESCE(duration_s, 0) AS duration_s,
+              COALESCE(plays_to_12_2024, 0) AS plays_to_12_2024,
+              COALESCE(rank_weight_override, rank_weight_custom, rank_weight, 1) AS rank_weight,
+              COALESCE(no_rating, 0) AS no_rating
+       FROM tracks
+       WHERE COALESCE(no_rating, 0) = 0
+         AND COALESCE(title, '') NOT LIKE '%archive%'
+         AND COALESCE(album, '') NOT LIKE '%archive%'
+         AND COALESCE(comments, '') NOT LIKE '%archive%'
+         AND COALESCE(genre, '') NOT LIKE '%NHAC%'
+         AND COALESCE(genre, '') NOT LIKE '%nhạc%'
+         AND COALESCE(genre, '') NOT LIKE '%Nhạc%'
+         AND COALESCE(genre, '') NOT LIKE '%PIANO%'`,
+    ),
+    env.DB.prepare(AFFINITY_DAILY_PLAYS_SQL).bind(asOf),
+  ]);
+
+  const tracks = tracksRes.results || [];
+  const targetTrack = tracks.find((t: any) => String(t.id) === trackId);
+  if (!targetTrack) {
+    return { schemaVersion: 2, trackId, asOf, currentRank: null, currentScore: null, history: [] };
+  }
+
+  const trackInfoById = new Map<string, { title: string; artist: string; durS: number }>();
+  for (const t of tracks) {
+    trackInfoById.set(String(t.id), {
+      title: String(t.title || ""),
+      artist: String(t.artist || ""),
+      durS: Number(t.duration_s || 0),
+    });
+  }
+
+  interface DailyRow {
+    tid: string;
+    date: string;
+    rawPlays: number;
+    wPlays: number;
+    nonSleep: number;
+    knownIntent: number;
+    intent: number;
+  }
+  const allDailyRows: DailyRow[] = [];
+  const byYm = new Map<string, DailyRow[]>();
+  let targetFirstYm: string | null = null;
+  for (const r of dailyRes.results || []) {
+    const date = String(r.play_date || "").slice(0, 10);
+    if (date.length < 10) continue;
+    const ym = date.slice(0, 7);
+    const tid = String(r.track_id);
+    if (tid === trackId && (!targetFirstYm || ym < targetFirstYm)) targetFirstYm = ym;
+    const row: DailyRow = {
+      tid,
+      date,
+      rawPlays: Number(r.raw_plays || 0),
+      wPlays: Number(r.weighted_plays || 0),
+      nonSleep: Number(r.non_sleep_plays || 0),
+      knownIntent: Number(r.known_intent_plays || 0),
+      intent: Number(r.intent_plays || 0),
+    };
+    allDailyRows.push(row);
+    let bucket = byYm.get(ym);
+    if (!bucket) { bucket = []; byYm.set(ym, bucket); }
+    bucket.push(row);
+  }
+  const eraWindows = buildConfirmedEraWindowsFromDaily(allDailyRows, trackInfoById, asOf);
+
+  const endYm = asOf.slice(0, 7);
+  const allYms: string[] = [];
+  {
+    let y = 2024, m = 5;
+    const ey = Number(endYm.slice(0, 4)), em = Number(endYm.slice(5, 7));
+    while (y < ey || (y === ey && m <= em)) {
+      allYms.push(`${y}-${String(m).padStart(2, "0")}`);
+      m += 1;
+      if (m > 12) { m = 1; y += 1; }
+    }
+  }
+
+  const evalStartYm =
+    Number(targetTrack.plays_to_12_2024 || 0) > 0
+      ? "2024-12"
+      : (targetFirstYm && targetFirstYm > "2024-12" ? targetFirstYm : "2024-12");
+
+  const ymToIdx = (ym: string) => Number(ym.slice(0, 4)) * 12 + (Number(ym.slice(5, 7)) - 1);
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+  const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const logPlayCap = Math.log1p(150);
+  const logMinCap = Math.log1p(900);
+  const logPeakCap = Math.log1p(60);
+  const logIntentPlayCap = Math.log1p(30);
+
+  interface RunningAgg {
+    weightedSince: number;
+    monthWeighted: Map<number, number>;
+    top1: number;
+    top2: number;
+    top3: number;
+    activeMonths: number;
+    firstYmIdx: number;
+    lastYmIdx: number;
+    curConsec: number;
+    maxConsec: number;
+    yearMonths: Map<string, number>;
+    lastNonSleepDay: number | null;
+    rediscoveryReturns: number;
+    intentPlays: number;
+    intentDays: number;
+    intentMonths: number;
+    lastIntentYm: string;
+    knownIntentPlays: number;
+    eraPlays: Map<string, { plays: number; days: number }>;
+  }
+  const running = new Map<string, RunningAgg>();
+  const history: Array<{ period: string; rank: number; score: number }> = [];
+
+  const trackNums = tracks.map((t: any) => {
+    const rwRaw = Number(t.rank_weight ?? 1);
+    const baseline = Number(t.plays_to_12_2024 || 0);
+    return {
+      tid: String(t.id),
+      baseline,
+      baselineMonthCredit: baseline > 0 ? Math.min(12, Math.floor(baseline / 15)) : 0,
+      baselinePeak: baseline > 0 ? Math.min(25, Math.round(baseline / 12)) : 0,
+      baselineYearCredit: baseline >= 15 ? 1 : 0,
+      durS: Number(t.duration_s || 0),
+      affinityMul: allTimeAffinityWeight(rwRaw),
+    };
+  });
+  const targetMeta = trackNums.find(t => t.tid === trackId);
+
+  for (const ym of allYms) {
+    const idx = ymToIdx(ym);
+    const yr = ym.slice(0, 4);
+    const monthEnd = ym === endYm ? asOf : `${ym}-31`;
+    const refDay = isoDayNum(ym === endYm ? asOf : `${ym}-28`);
+    const bucket = byYm.get(ym);
+
+    if (bucket) {
+      const monthWeightedDelta = new Map<string, number>();
+      const monthHasNonSleep = new Set<string>();
+      for (const row of bucket) {
+        let agg = running.get(row.tid);
+        if (!agg) {
+          agg = {
+            weightedSince: 0,
+            monthWeighted: new Map(),
+            top1: 0, top2: 0, top3: 0,
+            activeMonths: 0,
+            firstYmIdx: -1, lastYmIdx: -1,
+            curConsec: 0, maxConsec: 0,
+            yearMonths: new Map(),
+            lastNonSleepDay: null,
+            rediscoveryReturns: 0,
+            intentPlays: 0, intentDays: 0, intentMonths: 0, lastIntentYm: "",
+            knownIntentPlays: 0,
+            eraPlays: new Map(),
+          };
+          running.set(row.tid, agg);
+        }
+        if (row.wPlays > 0) {
+          monthWeightedDelta.set(row.tid, (monthWeightedDelta.get(row.tid) || 0) + row.wPlays);
+          if (row.date >= env.LASTFM_FROM) agg.weightedSince += row.wPlays;
+        }
+        if (row.nonSleep > 0) {
+          monthHasNonSleep.add(row.tid);
+          const dNum = isoDayNum(row.date);
+          if (dNum != null) {
+            if (agg.lastNonSleepDay != null && dNum - agg.lastNonSleepDay >= 90) {
+              agg.rediscoveryReturns += 1;
+            }
+            agg.lastNonSleepDay = dNum;
+          }
+          for (const era of eraWindows) {
+            if (row.date >= era.startDate && row.date <= era.endDate) {
+              let ep = agg.eraPlays.get(era.id);
+              if (!ep) { ep = { plays: 0, days: 0 }; agg.eraPlays.set(era.id, ep); }
+              ep.plays += row.nonSleep;
+              ep.days += 1;
+            }
+          }
+        }
+        if (row.knownIntent > 0) agg.knownIntentPlays += row.knownIntent;
+        if (row.intent > 0) {
+          agg.intentPlays += row.intent;
+          agg.intentDays += 1;
+          if (agg.lastIntentYm !== ym) {
+            agg.intentMonths += 1;
+            agg.lastIntentYm = ym;
+          }
+        }
+      }
+
+      for (const [tid, wSum] of monthWeightedDelta) {
+        const agg = running.get(tid)!;
+        agg.monthWeighted.set(idx, wSum);
+        if (wSum >= agg.top1) { agg.top3 = agg.top2; agg.top2 = agg.top1; agg.top1 = wSum; }
+        else if (wSum >= agg.top2) { agg.top3 = agg.top2; agg.top2 = wSum; }
+        else if (wSum > agg.top3) { agg.top3 = wSum; }
+      }
+      for (const tid of monthHasNonSleep) {
+        const agg = running.get(tid)!;
+        agg.activeMonths += 1;
+        if (agg.firstYmIdx < 0) agg.firstYmIdx = idx;
+        if (agg.lastYmIdx >= 0 && idx === agg.lastYmIdx + 1) agg.curConsec += 1;
+        else agg.curConsec = 1;
+        if (agg.curConsec > agg.maxConsec) agg.maxConsec = agg.curConsec;
+        agg.lastYmIdx = idx;
+        agg.yearMonths.set(yr, (agg.yearMonths.get(yr) || 0) + 1);
+      }
+    }
+
+    if (ym < evalStartYm || !targetMeta) continue;
+
+    const eligibleEras = eraWindows.filter(e => e.startDate <= monthEnd);
+    const top10CountByTrack = new Map<string, number>();
+    const sigTracks = new Set<string>();
+    for (const era of eligibleEras) {
+      for (const tid of era.top10TrackIds) top10CountByTrack.set(tid, (top10CountByTrack.get(tid) || 0) + 1);
+      if (era.signatureTrackId) sigTracks.add(era.signatureTrackId);
+    }
+
+    // Pass 1: empirical intent reference score from high-coverage tracks
+    let refSum = 0;
+    let refCount = 0;
+    for (const t of trackNums) {
+      const agg = running.get(t.tid);
+      const effPlays = t.baseline + (agg?.weightedSince ?? 0);
+      if (effPlays < 5) continue;
+      const cov = clamp01((agg?.knownIntentPlays ?? 0) / effPlays);
+      if (cov >= 0.5) {
+        const obs =
+          3 * clamp01(Math.log1p(agg?.intentPlays ?? 0) / logIntentPlayCap) +
+          3 * clamp01((agg?.intentDays ?? 0) / 20) +
+          4 * clamp01((agg?.intentMonths ?? 0) / 12);
+        refSum += obs;
+        refCount += 1;
+      }
+    }
+    const refIntent = refCount >= 5 ? refSum / refCount : 3.5;
+
+    const scoreOf = (t: (typeof trackNums)[number]): { score: number; effPlays: number; effHours: number } | null => {
+      const agg = running.get(t.tid);
+      const effPlays = t.baseline + (agg?.weightedSince ?? 0);
+      if (effPlays < 5) return null;
+      const effHours = (effPlays * t.durS) / 3600;
+      const playScore = clamp01(Math.log1p(effPlays) / logPlayCap);
+      const timeScore = clamp01(Math.log1p(effHours * 60) / logMinCap);
+      const accContrib = round1(clamp01(0.7 * Math.max(playScore, timeScore) + 0.3 * Math.min(playScore, timeScore)) * 30);
+
+      const lonContrib = round1(progressiveLongevityPoints((agg?.activeMonths ?? 0) + t.baselineMonthCredit));
+
+      const wPeak = agg ? 0.5 * agg.top1 + 0.3 * agg.top2 + 0.2 * agg.top3 : 0;
+      const peakContrib = round1(clamp01(Math.log1p(Math.max(wPeak, t.baselinePeak)) / logPeakCap) * 10);
+
+      const rawSpan = agg && agg.firstYmIdx >= 0 ? Math.max(0, agg.lastYmIdx - agg.firstYmIdx) : 0;
+      let qYears = t.baselineYearCredit;
+      if (agg) { for (const c of agg.yearMonths.values()) { if (c >= 3) qYears += 1; } }
+      const redPts = (agg?.maxConsec ?? 0) >= 12 ? 2 : Math.min(2, agg?.rediscoveryReturns ?? 0);
+      const loyaltyContrib = round1(Math.min(10, listeningSpanPoints(rawSpan + t.baselineMonthCredit) + activeYearsPoints(qYears) + redPts));
+
+      const cov = clamp01((agg?.knownIntentPlays ?? 0) / effPlays);
+      const obsIntent =
+        3 * clamp01(Math.log1p(agg?.intentPlays ?? 0) / logIntentPlayCap) +
+        3 * clamp01((agg?.intentDays ?? 0) / 20) +
+        4 * clamp01((agg?.intentMonths ?? 0) / 12);
+      const intentContrib = round1(cov * obsIntent + (1 - cov) * refIntent);
+
+      let activeEraCount = 0;
+      if (agg) {
+        for (const era of eligibleEras) {
+          const ep = agg.eraPlays.get(era.id);
+          if (ep && ep.plays >= 3 && ep.days >= 2) activeEraCount += 1;
+        }
+      }
+      const eraContrib = round1(
+        7 * clamp01(activeEraCount / 8) +
+        2 * clamp01((top10CountByTrack.get(t.tid) ?? 0) / 3) +
+        (sigTracks.has(t.tid) ? 1 : 0),
+      );
+
+      const plays90d = agg
+        ? (agg.monthWeighted.get(idx) ?? 0) + (agg.monthWeighted.get(idx - 1) ?? 0) + (agg.monthWeighted.get(idx - 2) ?? 0)
+        : 0;
+      const daysSince = agg?.lastNonSleepDay != null && refDay != null ? Math.max(0, refDay - agg.lastNonSleepDay) : 9999;
+      const pulseContrib = round1(
+        clamp01(0.6 * clamp01(plays90d / 12) + 0.4 * Math.exp(-daysSince / 90) * clamp01(plays90d / 3)) * 5,
+      );
+
+      const raw = accContrib + lonContrib + peakContrib + loyaltyContrib + intentContrib + eraContrib + pulseContrib;
+      return { score: round1(Math.max(0, Math.min(100, raw * t.affinityMul))), effPlays, effHours };
+    };
+
+    const targetRes = scoreOf(targetMeta);
+    if (!targetRes) continue;
+
+    let higher = 0;
+    for (const t of trackNums) {
+      if (t.tid === trackId) continue;
+      const s = scoreOf(t);
+      if (!s) continue;
+      if (
+        s.score > targetRes.score ||
+        (s.score === targetRes.score &&
+          (s.effPlays > targetRes.effPlays ||
+            (s.effPlays === targetRes.effPlays &&
+              (s.effHours > targetRes.effHours || (s.effHours === targetRes.effHours && t.tid < trackId)))))
+      ) {
+        higher += 1;
+      }
+    }
+    history.push({ period: ym, rank: higher + 1, score: targetRes.score });
+  }
+
+  const latest = history.length ? history[history.length - 1] : null;
+  return {
+    schemaVersion: 2,
+    trackId,
+    asOf,
+    currentRank: latest?.rank ?? null,
+    currentScore: latest?.score ?? null,
+    history,
   };
 }
 
@@ -928,6 +1682,7 @@ export async function songLifecycleQuery(env: Env, asOf: string, entityId?: stri
     });
   }
 
+  const prevAsOf = addDays(asOf, -1);
   const items: any[] = [];
   for (const entry of byTrack.values()) {
     const snap = evaluateSongLifecycleAt(entry.points, asOf, {
@@ -935,6 +1690,10 @@ export async function songLifecycleQuery(env: Env, asOf: string, entityId?: stri
       earliestDataDate: "2024-04-01",
     });
     if (!snap) continue;
+    const prevSnap = evaluateSongLifecycleAt(entry.points, prevAsOf, {
+      baselinePlays: entry.baselinePlays,
+      earliestDataDate: "2024-04-01",
+    });
     let plays7d = 0;
     let plays15d = 0;
     let playsMonth = 0;
@@ -950,6 +1709,7 @@ export async function songLifecycleQuery(env: Env, asOf: string, entityId?: stri
     items.push({
       trackId: entry.trackId,
       title: entry.title,
+      prevState: prevSnap?.state ?? null,
       plays7d,
       plays15d,
       playsMonth,
@@ -1303,15 +2063,26 @@ export async function dailyThisWeek(env: Env, asOf: string) {
   const lastMonday = addDays(monday, -7);
   const sunday = addDays(monday, 6);
   const { results } = await env.DB.prepare(
-    `WITH per_day AS (
-       SELECT play_date, CAST(strftime('%w', play_date) AS INTEGER) AS wd,
-              SUM(CASE WHEN source<>'bonus' THEN play_milli ELSE 0 END)/1000.0 AS n,
+    `WITH raw_day AS (
+       SELECT p.play_date, CAST(strftime('%w', p.play_date) AS INTEGER) AS wd,
+              COUNT(*) AS n,
+              COALESCE(SUM(COALESCE(t.duration_s, 0)) * 1000, 0) AS raw_ms
+       FROM plays p JOIN tracks t ON t.id = p.track_id
+       WHERE p.track_id IS NOT NULL AND p.play_date >= '2024-06-01' AND (${sleepCreditSQL("p")}) >= 1000 GROUP BY p.play_date
+     ), bonus_day AS (
+       SELECT play_date,
               SUM(audit_bonus_milli)/1000.0 AS bonus_n,
               SUM(play_milli)/1000.0 AS effective_n,
-              SUM(CASE WHEN source<>'bonus' THEN contribution_duration_ms ELSE 0 END) AS raw_ms,
               SUM(audit_bonus_duration_ms) AS bonus_ms,
               SUM(contribution_duration_ms) AS effective_ms
        FROM effective_plays WHERE track_id IS NOT NULL AND play_date >= '2024-06-01' GROUP BY play_date
+     ), per_day AS (
+       SELECT r.play_date, r.wd, r.n, r.raw_ms,
+              COALESCE(b.bonus_n, 0) AS bonus_n,
+              COALESCE(b.effective_n, r.n) AS effective_n,
+              COALESCE(b.bonus_ms, 0) AS bonus_ms,
+              COALESCE(b.effective_ms, r.raw_ms) AS effective_ms
+       FROM raw_day r LEFT JOIN bonus_day b ON b.play_date = r.play_date
      )
      SELECT wd, MAX(n) AS record,
             SUM(CASE WHEN play_date < ?1 AND n >= 3 THEN n ELSE 0 END) AS historical_plays,
@@ -1358,17 +2129,13 @@ export async function dailyThisWeek(env: Env, asOf: string) {
 /** Hour distribution for one Vietnam calendar day, linked library plays only. */
 export async function hourlyToday(env: Env, asOf: string) {
   const { results } = await env.DB.prepare(
-    `SELECT hour AS k,
-            SUM(CASE WHEN source<>'bonus' THEN play_milli ELSE 0 END)/1000.0 AS plays,
-            SUM(CASE WHEN source<>'bonus' THEN play_milli ELSE 0 END)/1000.0 AS rawPlays,
-            SUM(audit_bonus_milli)/1000.0 AS bonusPlays,
-            SUM(play_milli)/1000.0 AS effectivePlays,
-            SUM(CASE WHEN source<>'bonus' THEN contribution_duration_ms ELSE 0 END) AS rawDurationMs,
-            SUM(audit_bonus_duration_ms) AS bonusDurationMs,
-            SUM(contribution_duration_ms) AS effectiveDurationMs
-     FROM effective_plays
-     WHERE track_id IS NOT NULL AND play_date = ?1 AND hour IS NOT NULL
-     GROUP BY hour ORDER BY hour`,
+    `SELECT p.hour AS k,
+            COUNT(*) AS plays,
+            COUNT(*) AS rawPlays,
+            COALESCE(SUM(COALESCE(t.duration_s, 0)) * 1000, 0) AS rawDurationMs
+     FROM plays p LEFT JOIN tracks t ON t.id = p.track_id
+     WHERE p.track_id IS NOT NULL AND p.play_date = ?1 AND p.hour IS NOT NULL AND (${sleepCreditSQL("p")}) >= 1000
+     GROUP BY p.hour ORDER BY p.hour`,
   ).bind(asOf).all();
   return results;
 }
@@ -1762,11 +2529,11 @@ export async function simulatorInputQuery(env: Env, mode: AllTimeMode, asOf: str
   const [chartRes, bonusRulesRes, lastPlayedRes, revision] = await Promise.all([
     env.DB.prepare(allTimeSql(mode, formula)).bind(asOf, since).all<any>(),
     env.DB.prepare(
-      `SELECT track_id, rule_id, SUM(bonus_milli) / 1000.0 AS bonus_plays
+      `SELECT track_id, rule_type AS rule_id, SUM(bonus_milli_plays) / 1000.0 AS bonus_plays
        FROM bonus_events
-       WHERE revoked_at IS NULL AND play_date <= ?1
-         ${mode === "at" ? "AND play_date >= ?2" : ""}
-       GROUP BY track_id, rule_id`,
+       WHERE revoked_at IS NULL AND award_local_date <= ?1
+         ${mode === "at" ? "AND award_local_date >= ?2" : ""}
+       GROUP BY track_id, rule_type`,
     )
       .bind(...(mode === "at" ? [asOf, since] : [asOf]))
       .all<any>(),

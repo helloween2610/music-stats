@@ -10,6 +10,7 @@ import {artistRankEligibleSql} from './artistRankingSettings';
 import type { Env } from "./index";
 import { allTimeSql } from "./alltime";
 import { canonicalAlbumSQL, effectiveAlbumGroups, getAlbumGroupSettings } from "./albumGroups";
+import { sleepCreditSQL } from "./sleepListening";
 
 export type Scope = "all" | "ft0424" | string;
 
@@ -79,23 +80,45 @@ export async function overview(env: Env, scope: Scope, asOf: string, limit = 25)
   const sparkFrom = all || scope === "ft0424" ? "0000-01-01" : from;
   const statements = [
     env.DB.prepare(
-      `${w} SELECT SUM(raw_pc) plays,SUM(raw_pc) rawPlays,SUM(bonus_pc) bonusPlays,SUM(pc) effectivePlays,
-              COUNT(*) songs,ROUND(SUM(rawHours),1) hours,CAST(SUM(rawHours)*3600000 AS INTEGER) rawDurationMs,
+      `${w}, raw_period AS (
+         SELECT COUNT(*) AS sleep_plays,
+                COALESCE(SUM(COALESCE(t.duration_s, 0)) * 1000, 0) AS sleep_ms
+         FROM plays p JOIN tracks t ON t.id = p.track_id
+         WHERE p.play_date >= ${all ? "?3" : "?1"} AND p.play_date <= ?2 AND (${sleepCreditSQL("p")}) >= 1000
+       )
+       SELECT ${all ? "(SELECT COALESCE(SUM(plays_to_12_2024), 0) FROM tracks) + " : ""}raw_period.sleep_plays AS plays,
+              ${all ? "(SELECT COALESCE(SUM(plays_to_12_2024), 0) FROM tracks) + " : ""}raw_period.sleep_plays AS rawPlays,
+              SUM(bonus_pc) bonusPlays,SUM(pc) effectivePlays,
+              COUNT(*) songs,
+              ROUND((${all ? "(SELECT COALESCE(SUM(COALESCE(duration_s, 0) * plays_to_12_2024 * 1000), 0) FROM tracks) + " : ""}raw_period.sleep_ms) / 3600000.0, 1) hours,
+              CAST(${all ? "(SELECT COALESCE(SUM(COALESCE(duration_s, 0) * plays_to_12_2024 * 1000), 0) FROM tracks) + " : ""}raw_period.sleep_ms AS INTEGER) rawDurationMs,
               CAST(SUM(bonusHours)*3600000 AS INTEGER) bonusDurationMs,CAST(SUM(effectiveHours)*3600000 AS INTEGER) effectiveDurationMs,
               COUNT(DISTINCT COALESCE(album_artist, artist)) AS artists,
               COUNT(DISTINCT CASE WHEN album IS NOT NULL THEN lower(COALESCE(album_artist,artist)) || char(31) || lower(grouped_album) END) AS albums,
-              COUNT(DISTINCT CASE WHEN genre NOT IN ('', '0') THEN genre END) AS genres FROM x`,
+              COUNT(DISTINCT CASE WHEN genre NOT IN ('', '0') THEN genre END) AS genres FROM x CROSS JOIN raw_period`,
     ).bind(from, end, env.LASTFM_FROM),
     env.DB.prepare(
-      `SELECT substr(p.play_date,1,7) month,SUM(CASE WHEN p.source<>'bonus' THEN p.play_milli ELSE 0 END)/1000.0 plays,
-              SUM(CASE WHEN p.source<>'bonus' THEN p.play_milli ELSE 0 END)/1000.0 rawPlays,
-              SUM(p.audit_bonus_milli)/1000.0 bonusPlays,SUM(p.play_milli)/1000.0 effectivePlays,
-              ROUND(SUM(CASE WHEN p.source<>'bonus' THEN p.contribution_duration_ms ELSE 0 END)/3600000.0,1) hours,
-              CAST(SUM(CASE WHEN p.source<>'bonus' THEN p.contribution_duration_ms ELSE 0 END) AS INTEGER) rawDurationMs,
-              CAST(SUM(p.audit_bonus_duration_ms) AS INTEGER) bonusDurationMs,
-              CAST(SUM(p.contribution_duration_ms) AS INTEGER) effectiveDurationMs
-       FROM effective_plays p JOIN tracks t ON t.id=p.track_id
-       WHERE p.play_date BETWEEN ?1 AND ?2 GROUP BY 1 ORDER BY 1`,
+      `WITH raw_m AS (
+         SELECT substr(p.play_date,1,7) month,
+                COUNT(*) plays,
+                COALESCE(SUM(COALESCE(t.duration_s,0))*1000,0) rawDurationMs
+         FROM plays p JOIN tracks t ON t.id=p.track_id
+         WHERE p.play_date BETWEEN ?1 AND ?2 AND (${sleepCreditSQL("p")}) >= 1000 GROUP BY 1
+       ), eff_m AS (
+         SELECT substr(p.play_date,1,7) month,
+                SUM(p.audit_bonus_milli)/1000.0 bonusPlays,SUM(p.play_milli)/1000.0 effectivePlays,
+                CAST(SUM(p.audit_bonus_duration_ms) AS INTEGER) bonusDurationMs,
+                CAST(SUM(p.contribution_duration_ms) AS INTEGER) effectiveDurationMs
+         FROM effective_plays p JOIN tracks t ON t.id=p.track_id
+         WHERE p.play_date BETWEEN ?1 AND ?2 GROUP BY 1
+       )
+       SELECT r.month,r.plays,r.plays rawPlays,
+              COALESCE(e.bonusPlays,0) bonusPlays,COALESCE(e.effectivePlays,r.plays) effectivePlays,
+              ROUND(r.rawDurationMs/3600000.0,1) hours,
+              CAST(r.rawDurationMs AS INTEGER) rawDurationMs,
+              COALESCE(e.bonusDurationMs,0) bonusDurationMs,
+              COALESCE(e.effectiveDurationMs,CAST(r.rawDurationMs AS INTEGER)) effectiveDurationMs
+       FROM raw_m r LEFT JOIN eff_m e ON e.month=r.month ORDER BY 1`,
     ).bind(all || scope === "ft0424" ? "0000-01-01" : from, end),
     top("COALESCE(album_artist, artist)", limit),
     // Songs: the all-time charts (level system) for "all" / "ft0424", plain plays for a year or month.
@@ -134,13 +157,11 @@ export async function overview(env: Env, scope: Scope, asOf: string, limit = 25)
   if (dayScope) {
     const series = (expr: string) =>
       env.DB.prepare(
-        `SELECT ${expr} k,SUM(CASE WHEN source<>'bonus' THEN play_milli ELSE 0 END)/1000.0 plays,
-                SUM(CASE WHEN source<>'bonus' THEN play_milli ELSE 0 END)/1000.0 rawPlays,
-                SUM(audit_bonus_milli)/1000.0 bonusPlays,
-                SUM(play_milli)/1000.0 effectivePlays FROM effective_plays WHERE track_id IS NOT NULL
-         AND play_date BETWEEN ?1 AND ?2 GROUP BY 1 ORDER BY 1`,
+        `SELECT ${expr} k,COUNT(*) plays,COUNT(*) rawPlays
+         FROM plays p WHERE p.track_id IS NOT NULL
+         AND p.play_date BETWEEN ?1 AND ?2 AND (${sleepCreditSQL("p")}) >= 1000 GROUP BY 1 ORDER BY 1`,
       ).bind(from, end);
-    statements.push(series("play_date"), series("CAST(strftime('%w', play_date) AS INTEGER)"), series("hour"));
+    statements.push(series("p.play_date"), series("CAST(strftime('%w', p.play_date) AS INTEGER)"), series("p.hour"));
   }
 
   statements.push(

@@ -8,16 +8,15 @@ import {reconcileAppleCounts} from './appleMusicCounts';
 import { LASTFM_ENABLED, RECONCILIATION_ENABLED } from "./lastfm-policy";
 import { nativePlayerVersion, nativeLibraryIdentity } from "./nativePlayerCache";
 import { workerDiscovery } from "./discoveryRoute";
-import { consumeLibrarySyncMessage } from "./libraryCloud";
 import { backfillPlaylistLocalProjection, playlistSnapshot } from "./playlistSnapshot";
-import { beginReleaseCalendarScan, scanReleaseCalendar } from "./releaseSchedule";
+import { beginReleaseCalendarScan, hasPendingReleaseScan, scanReleaseCalendar } from "./releaseSchedule";
 import { periodRankHistory } from "./periodHistory";
 import { lastfmLookbackDays, syncLastfm } from "./lastfm";
 import { matchPlays } from "./match";
 import { songChart, vnToday, WINDOWS, type Window } from "./charts";
 import { summary } from "./summary";
 import { periodSongRank } from "./periodRank";
-import { autoFillArtistCountries, calendarDays, currentAffinityPlays, dailyThisWeek, dayPlays, getArtistCountries, getEmotionalTags, getMemoryAnchors, getSavedStories, hourlyToday, musicStoryQuery, onThisDayPlays, onThisMonthSummary, pendingReconciliationPlays, personalRecordsQuery, rangePlays, recentPlays, saveSecondChanceState, secondChanceQuery, simulatorInputQuery, songLifecycleQuery, upsertArtistCountries, upsertEmotionalTags, upsertMemoryAnchors, upsertSavedStories, worldMapQuery } from "./today";
+import { allTimeAffinitySummary, autoFillArtistCountries, calendarDays, currentAffinityPlays, dailyThisWeek, dayPlays, getArtistCountries, getEmotionalTags, getMemoryAnchors, getSavedStories, hourlyToday, musicStoryQuery, onThisDayPlays, onThisMonthSummary, pendingReconciliationPlays, personalRecordsQuery, rangePlays, recentPlays, saveSecondChanceState, secondChanceQuery, simulatorInputQuery, songAllTimeAffinityHistory, songLifecycleQuery, upsertArtistCountries, upsertEmotionalTags, upsertMemoryAnchors, upsertSavedStories, worldMapQuery } from "./today";
 import { musicalErasInput } from "./eras";
 import { listeningLongevityIndex } from "./longevityIndex";
 import { trackHoursInput } from "./moodBiorhythm";
@@ -42,7 +41,7 @@ import { cachedByDependencies, requestDependencies, revisionQuery } from "./cach
 import { bumpThrottled, bumpVersion, cached, cachedArtwork, currentDataGeneration, meter } from "./cache";
 import { songsAt } from "./memos";
 import { artworkMap, fillArtwork } from "./artwork";
-import { recordUsage, routeUsageKey, usage, type UsageCacheState } from "./usage";
+import { budgetMode, recordUsage, routeUsageKey, usage, type UsageCacheState } from "./usage";
 import { isSyncHour } from "./schedule";
 import { importLibrary, libraryMetadata, librarySyncRequest, libraryTracks, requestLibrarySync } from "./libraryImport";
 import { importNativeLibrarySnapshot } from "./nativeLibrarySync";
@@ -93,7 +92,6 @@ function withChange<T extends { rank: number }>(rows: T[], before: T[], key: (r:
 
 export interface Env {
   DB: D1Database;
-  LIBRARY_QUEUE: Queue<WorkerQueueMessage>;
   LIBRARY_SHARE_ID: string;
   SYNC_DATA_URL?: string;
   SYNC_FILES_JSON?: string;
@@ -108,8 +106,6 @@ export interface Env {
   OPENROUTER_PROMPT_MODEL?: string;
   OPENROUTER_IMAGE_MODEL?: string;
 }
-
-export type WorkerQueueMessage={kind?:"library-sync";jobId:string}|{kind:"release-scan"};
 
 // The Zalo mini app (a web page inside Zalo) calls this API from another origin.
 // Every route except /health needs the bearer token, so any origin may call it.
@@ -160,31 +156,6 @@ function authorized(req: Request, env: Env) {
 }
 
 export default {
-  async queue(batch: MessageBatch<WorkerQueueMessage>, env: Env) {
-    const m = meter(env.DB);
-    try {
-      const menv={...env,DB:m.db};
-      for(const message of batch.messages){
-        if('jobId' in message.body){
-          await consumeLibrarySyncMessage(message as Message<{jobId:string}>,menv);
-          continue;
-        }
-        try {
-          const state=await scanReleaseCalendar(menv,9);
-          if(state.cursor===null && !state.failed.length)await runReleaseNotifications(menv,vnToday()).catch(error=>console.warn('release notifications failed',error));
-          if(state.cursor!==null || state.failed.length){
-            const retrying=state.cursor===null;
-            await env.LIBRARY_QUEUE.send({kind:'release-scan'},{delaySeconds:retrying?60:2});
-          }
-          message.ack();
-        } catch(error){
-          console.warn('release scan chunk failed',{attempt:message.attempts,error:error instanceof Error?error.message:String(error)});
-          message.retry({delaySeconds:60});
-        }
-      }
-    }
-    finally { await recordUsage(env.DB, m.rowsRead(), m.rowsWritten(), "library"); }
-  },
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -201,11 +172,13 @@ export default {
     const bypassCache = req.method !== "GET" || NO_CACHE.has(url.pathname) || url.pathname.startsWith("/discovery/") || url.searchParams.has("nocache");
     try {
       const dependency = bypassCache ? null : requestDependencies(url, vnToday(), env.LASTFM_FROM);
+      const isLocalDev = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+      const budget = dependency && !isLocalDev ? await budgetMode(env.DB) : "normal";
       res = bypassCache
-        ? await route(req, menv, url)
+        ? await route(req, menv, url, ctx)
         : dependency
-          ? await cachedByDependencies(menv, dependency.key, dependency.dependencies, () => route(req, menv, url))
-          : await cached(menv, cacheKey(url), isSlow(url), () => route(req, menv, url));
+          ? await cachedByDependencies(menv, dependency.key, dependency.dependencies, () => route(req, menv, url, ctx), budget)
+          : await cached(menv, cacheKey(url), isSlow(url), () => route(req, menv, url, ctx));
     } catch (e) {
       // Return the reason with CORS headers (an uncaught error reaches the browser as a CORS failure).
       const message = e instanceof Error ? e.message : String(e);
@@ -229,13 +202,18 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
-    const releaseScan=event.cron==='30 0 * * *'; // 07:30 in Vietnam (Cloudflare cron uses UTC)
-    if (!releaseScan && !isSyncHour(new Date(event.scheduledTime))) return;
+    const releaseScanStart = event.cron === '30 0 * * *'; // 07:30 VN
+    const releaseScanContinue = event.cron === '*/5 1-3 * * *'; // 08:00–10:55 VN bounded Cron chunks (no Queue needed)
+    if (!releaseScanStart && !releaseScanContinue && !isSyncHour(new Date(event.scheduledTime))) return;
     const m = meter(env.DB);
     const raw = env.DB;
     env = { ...env, DB: m.db };
     ctx.waitUntil((async () => {
-      try { await cron(); } finally { await recordUsage(raw, m.rowsRead(), m.rowsWritten(), "cron"); }
+      try { await cron(); } finally {
+        if (m.rowsRead() > 0 || m.rowsWritten() > 0) {
+          await recordUsage(raw, m.rowsRead(), m.rowsWritten(), releaseScanStart || releaseScanContinue ? "library" : "cron");
+        }
+      }
     })());
     async function measureStep<T>(step: string, work: () => Promise<T>): Promise<T> {
       const reads = m.rowsRead();
@@ -250,9 +228,20 @@ export default {
       }
     }
     async function cron() {
-      if(releaseScan){
-        await measureStep("release_scan", () => beginReleaseCalendarScan(env));
-        await env.LIBRARY_QUEUE.send({kind:'release-scan'});
+      if (releaseScanStart) {
+        await measureStep("release_scan_begin", () => beginReleaseCalendarScan(env));
+        const state = await measureStep("release_scan_chunk", () => scanReleaseCalendar(env, 9));
+        if (state.cursor === null && !state.failed.length) {
+          await runReleaseNotifications(env, vnToday()).catch(error => console.warn('release notifications failed', error));
+        }
+        return;
+      }
+      if (releaseScanContinue) {
+        if (!(await hasPendingReleaseScan(env))) return;
+        const state = await measureStep("release_scan_chunk", () => scanReleaseCalendar(env, 9));
+        if (state.cursor === null && !state.failed.length) {
+          await runReleaseNotifications(env, vnToday()).catch(error => console.warn('release notifications failed', error));
+        }
         return;
       }
       const today = vnToday();
@@ -287,10 +276,10 @@ export default {
       await bumpThrottled(env, changed ? `+${sync.inserted} −${sync.deleted} plays, ${match.matched} matched, ${snaps.length + board.length} periods` : null);
     }
   },
-} satisfies ExportedHandler<Env, WorkerQueueMessage>;
+} satisfies ExportedHandler<Env>;
 
 // Cheap, per-user-action or debug routes are never cached.
-const NO_CACHE = new Set(["/settings/song-merges","/settings/excess-plays","/settings/excess-plays/reduce","/settings/excess-plays/add","/settings/excess-plays/ignore","/settings/excess-plays/snapshot-baseline","/settings/artist-ranking", "/artist-covers/generate", "/native-player/version", "/library/identity", "/data-version", "/library/generation", "/library/metadata", "/library/sync-request", "/artwork", "/usage", "/library/title-rules", "/library/baseline-sync", "/status", "/recent", "/plays/reconciliation", "/library", "/library/playlists", "/library/playlists/local-projection", "/library/unmatched", "/library/search", "/settings/rules", "/settings/release-scan", "/settings/playlist-ranking", "/settings/playlist-ranking/preference", "/settings/alltime-ranking", "/settings/song-ranking", "/settings/gesture", "/settings/presentation", "/settings/random-playback", "/settings/album-favorites", "/settings/album-groups", "/settings/bonus", "/bonus/events", "/bonus/revoke", "/board/compute", "/notifications", "/notifications/settings", "/playlist-covers", "/playlist-covers/image", "/playlist-covers/generate", "/local-sync/manifest", "/local-sync/snapshot", "/local-sync/delta"]);
+const NO_CACHE = new Set(["/settings/excess-plays/reduce","/settings/excess-plays/add","/settings/excess-plays/ignore","/settings/excess-plays/snapshot-baseline","/settings/artist-ranking", "/artist-covers/generate", "/native-player/version", "/library/identity", "/data-version", "/library/generation", "/library/metadata", "/library/sync-request", "/artwork", "/usage", "/library/baseline-sync", "/status", "/recent", "/plays/reconciliation", "/library/playlists", "/library/playlists/local-projection", "/library/unmatched", "/library/search", "/settings/rules", "/settings/release-scan", "/settings/playlist-ranking", "/settings/playlist-ranking/preference", "/settings/alltime-ranking", "/settings/song-ranking", "/settings/gesture", "/settings/presentation", "/settings/album-groups", "/settings/bonus", "/bonus/events", "/bonus/revoke", "/board/compute", "/notifications/settings", "/playlist-covers", "/playlist-covers/image", "/playlist-covers/generate", "/local-sync/manifest", "/local-sync/snapshot", "/local-sync/delta"]);
 
 /** All-time / history / detail numbers (see cache.ts); today and period charts are fast. */
 function isSlow(url: URL) {
@@ -315,7 +304,7 @@ function cacheKey(url: URL) {
   return `${url.pathname}?${q}|${fixedDate ? "fixed" : vnToday()}${schema}`;
 }
 
-async function route(req: Request, env: Env, url: URL): Promise<Response> {
+async function route(req: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   if (!LASTFM_ENABLED && url.pathname === '/sync') return json({error:'lastfm_disabled',message:'Đồng bộ Last.fm đã tắt.'},403);
   if (!RECONCILIATION_ENABLED && url.pathname === '/plays/reconciliation') return json({error:'reconciliation_disabled',message:'Đối soát đã tắt.'},403);
   const num = (name: string, def: number, max: number) => Math.min(Number(url.searchParams.get(name) ?? def) || def, max);
@@ -435,6 +424,24 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
       return json({ error: "invalid asOf" }, 400);
     }
     return json(await currentAffinityPlays(env, asOf));
+  }
+
+  if (url.pathname === "/insights/affinity-alltime") {
+    const asOf = url.searchParams.get("asOf") || vnToday();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) {
+      return json({ error: "invalid asOf" }, 400);
+    }
+    return json(await allTimeAffinitySummary(env, asOf));
+  }
+
+  if (url.pathname === "/insights/affinity-history") {
+    const trackId = (url.searchParams.get("trackId") || "").trim();
+    const asOf = url.searchParams.get("asOf") || vnToday();
+    if (!trackId) return json({ error: "missing trackId" }, 400);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) {
+      return json({ error: "invalid asOf" }, 400);
+    }
+    return json(await songAllTimeAffinityHistory(env, trackId, asOf));
   }
 
   if (url.pathname === "/insights/lifecycle") {
@@ -763,7 +770,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
   }
 
   if (url.pathname === "/library/sync-request") {
-    if (req.method === "POST") return json(await requestLibrarySync(env));
+    if (req.method === "POST") return json(await requestLibrarySync(env, ctx));
     return json(await librarySyncRequest(env));
   }
 
@@ -875,11 +882,13 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
       const rules = list.map((r: any) => ({ from: r.from ?? r.b, to: r.to ?? r.c, artist: r.artist, track_id: r.track_id }));
       const results = await addTitleRules(env, rules);
       await resetUnmatched(env);
+      await env.DB.prepare("INSERT INTO cache_revisions(domain,period,revision) VALUES('rules','*',1) ON CONFLICT(domain,period) DO UPDATE SET revision=revision+1").bind().run().catch(() => undefined);
       await bumpVersion(env, "title rules", true);
       return json({ results });
     }
     if (req.method === "DELETE") {
       const out = await deleteTitleRule(env, url.searchParams.get("from") ?? "");
+      await env.DB.prepare("INSERT INTO cache_revisions(domain,period,revision) VALUES('rules','*',1) ON CONFLICT(domain,period) DO UPDATE SET revision=revision+1").bind().run().catch(() => undefined);
       await bumpVersion(env, "title rules", true);
       return json(out);
     }
@@ -994,6 +1003,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
   if(url.pathname === "/settings/random-playback") {
     if(req.method==='POST'){
       const row=await saveRandomPlayback(env.DB,await req.json().catch(()=>null));
+      if(row)await env.DB.prepare("INSERT INTO cache_revisions(domain,period,revision) VALUES('random-playback','*',1) ON CONFLICT(domain,period) DO UPDATE SET revision=revision+1").bind().run().catch(()=>undefined);
       return row?json({row}):json({error:'Invalid playback preference'},400);
     }
     return json({rows:await getRandomPlayback(env.DB)});
@@ -1001,10 +1011,13 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
   if(url.pathname === "/settings/album-favorites") {
     if(req.method==='POST'){
       const row=await saveAlbumFavorite(env.DB,await req.json().catch(()=>null));
+      if(row)await env.DB.prepare("INSERT INTO cache_revisions(domain,period,revision) VALUES('album-favorites','*',1) ON CONFLICT(domain,period) DO UPDATE SET revision=revision+1").bind().run().catch(()=>undefined);
       return row?json({row}):json({error:'Invalid album favorite'},400);
     }
     return json({rows:await getAlbumFavorites(env.DB)});
   }
+
+  const bumpExcessPlays = () => env.DB.prepare("INSERT INTO cache_revisions(domain,period,revision) VALUES('excess-plays','*',1) ON CONFLICT(domain,period) DO UPDATE SET revision=revision+1").bind().run().catch(() => undefined);
 
   if (url.pathname === "/settings/excess-plays") {
     if (req.method !== "GET") return json({ error: "method_not_allowed" }, 405);
@@ -1016,6 +1029,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
     const body = (await req.json().catch(() => ({}))) as { trackId?: unknown; amount?: unknown };
     const result = await reduceExcessPlays(env, body);
     if ("error" in result) return json(result, 400);
+    await bumpExcessPlays();
     await bumpVersion(env, `reduced ${result.reduced} excess plays on ${result.trackId}`, true);
     return json(result);
   }
@@ -1025,6 +1039,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
     const body = (await req.json().catch(() => ({}))) as { trackId?: unknown; amount?: unknown };
     const result = await addDeficitPlays(env, body);
     if ("error" in result) return json(result, 400);
+    await bumpExcessPlays();
     await bumpVersion(env, `added ${result.added} deficit plays on ${result.trackId}`, true);
     return json(result);
   }
@@ -1034,12 +1049,15 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
     const body = (await req.json().catch(() => ({}))) as { trackId?: unknown; ignored?: unknown };
     const result = await setExcessPlayIgnored(env, body);
     if ("error" in result) return json(result, 400);
+    await bumpExcessPlays();
     return json(result);
   }
 
   if (url.pathname === "/settings/excess-plays/snapshot-baseline") {
     if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-    return json(await snapshotExcessPlaysBaseline(env));
+    const result = await snapshotExcessPlaysBaseline(env);
+    await bumpExcessPlays();
+    return json(result);
   }
 
   if (url.pathname === "/settings/song-merges") {

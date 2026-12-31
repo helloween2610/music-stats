@@ -4,7 +4,7 @@ import {useArtworkPreview} from './artwork-preview';
 import {PlaylistManagementActions,requestPlaylistManagement} from '@/components/playlist-management';
 import { selectionRange } from '@/lib/selection-range';
 import {shuffleListeningPlanSongs} from '@/lib/listening-plan-random';
-import {confirmQueueReplacement,hasUnfinishedQueue,runQueueReplacement} from '@/lib/queue-replacement';
+import {confirmQueueReplacement,hasUnfinishedQueue,runQueueReplacement,type QueuePreviewTrack,type QueueReplacementTarget} from '@/lib/queue-replacement';
 import {FavoriteAction} from './favorite-action';
 import {isOldestFirst,isOneSongPerArtist,randomPlaybackSnapshot,subscribeRandomPlayback} from '@/lib/random-playback';
 import {albumFavoritesSnapshot,subscribeAlbumFavorites,isAlbumFavorite,toggleAlbumFavorite,syncAlbumFavorites} from '@/lib/album-favorites';
@@ -46,7 +46,7 @@ import { artworkStore, getFresh, getSavedData, invalidate, postJson, refreshServ
 import {reconcilePlayRecords} from '@/lib/play-reconciliation';
 import {beginReconciliationOverlay,commitReconciliationOverlay,reconciliationOutcome,rollbackReconciliationOverlay} from '@/lib/reconciliation-overlay';
 import { d1, fmtH, fmtPlays, fmtWhen, mlab, vn, vnToday } from '@/lib/fmt';
-import { buildPlaylistRankRows, isPlaylistFavorite, isPlaylistRankExcluded, loadPlaylistSnapshot, playlistsContainingTrack, readPlaylistRankExcludes, sortIncludedPlaylists, togglePlaylistFavorite, togglePlaylistHidden, togglePlaylistRankExclude, type Playlist, type PlaylistRankRow } from '@/lib/playlists';
+import { buildPlaylistRankRows, isPlaylistFavorite, isPlaylistRankExcluded, loadPlaylistSnapshot, peekPlaylistSnapshot, playlistsContainingTrack, readPlaylistRankExcludes, sortIncludedPlaylists, togglePlaylistFavorite, togglePlaylistHidden, togglePlaylistRankExclude, type Playlist, type PlaylistRankRow } from '@/lib/playlists';
 import { ArtworkRank } from '@/components/artwork-rank';
 import { ShortcutHistoryFrame } from '@/components/shortcut-history-frame';
 import { songHistoryChart, sparkGap } from '@/lib/charts';
@@ -354,8 +354,10 @@ export async function playPlaylistWithShuffleStrategyInNativeApp(
 
   const candidates=enrichSmartShuffleCandidates(source,library);
   const hasGroups=prefs.groupByGrouping&&hasAnyGrouping(candidates);
-  const effectiveArc:EnergyArcMode=options.sessionMode==='sleep'?'windDown':prefs.energyArc;
-  // Classic without any group tags or energy arc uses native shuffle directly (zero overhead, identical behavior).
+  const effectiveArc:EnergyArcMode=options.sessionMode==='sleep'
+    ?'windDown'
+    :(prefs.strategy==='smart'?prefs.energyArc:'off');
+  // Classic without any group tags or sleep energy arc uses native shuffle directly (zero overhead, pure random).
   if(prefs.strategy==='classic'&&!hasGroups&&effectiveArc==='off'){
     return {handled:false,ok:false,strategy:'classic',grouped:false};
   }
@@ -404,10 +406,11 @@ export async function playSectionWithShuffleStrategyInNativeApp(
   const prefs=readShufflePreferences();
   const candidates=enrichSmartShuffleCandidates(items,library);
   const hasGroups=prefs.groupByGrouping&&hasAnyGrouping(candidates);
-  if(prefs.strategy==='classic'&&!hasGroups&&prefs.energyArc==='off'){
+  const effectiveArc:EnergyArcMode=prefs.strategy==='smart'?prefs.energyArc:'off';
+  if(prefs.strategy==='classic'&&!hasGroups&&effectiveArc==='off'){
     return {handled:false,ok:false,strategy:'classic',grouped:false};
   }
-  if(prefs.energyArc!=='off'){
+  if(effectiveArc!=='off'){
     const energies=await loadNasWaveformEnergies();
     for(const c of candidates){
       const key=`${String(c.artist||'').trim().toLowerCase()}\u001f${String(c.title||'').trim().toLowerCase()}`;
@@ -417,7 +420,7 @@ export async function playSectionWithShuffleStrategyInNativeApp(
   const ordered=buildShuffledQueue(candidates,{
     strategy:prefs.strategy,
     groupByGrouping:prefs.groupByGrouping,
-    energyArc:prefs.energyArc,
+    energyArc:effectiveArc,
     fixedFirstIndex:startIndex>=0&&startIndex<candidates.length?startIndex:null,
     maxMinutes:minutes,
   }).slice(0,200);
@@ -683,38 +686,51 @@ export async function presentCollectionPlayback(c:Ctx,mode:PlayPresentation){
  else c.go('player');
 }
 
-function PlayPresentationChoices({disabled,onSelect,onBack,showShuffleControls=false,energyAvailable=true,onArtistShuffle,oneSongPerArtist=false}:{disabled:boolean;onSelect:(mode:PlayPresentation,minutes?:number)=>void;onBack:()=>void;showShuffleControls?:boolean;energyAvailable?:boolean;onArtistShuffle?:(minutes?:number)=>void;oneSongPerArtist?:boolean}) {
+function PlayPresentationChoices({disabled,onSelect,onBack,showShuffleControls=false,energyAvailable=true,onArtistShuffle,oneSongPerArtist=false,target}:{disabled:boolean;onSelect:(mode:PlayPresentation,minutes?:number)=>void;onBack:()=>void;showShuffleControls?:boolean;energyAvailable?:boolean;onArtistShuffle?:(minutes?:number)=>void;oneSongPerArtist?:boolean;target?:QueueReplacementTarget}) {
  const shufflePrefs=useSyncExternalStore(subscribeShufflePreferences,readShufflePreferences,readShufflePreferences);
  const [editing,setEditing]=useState(false);
  const [editingEnergy,setEditingEnergy]=useState(false);
  const [minutes,setMinutes]=useState('');
  const value=minutes.trim()?Number(minutes):undefined;
  const invalid=value!==undefined&&(!Number.isFinite(value)||value<1||value>1440||!Number.isInteger(value));
- const select=(mode:PlayPresentation)=>{if(!invalid)void runQueueReplacement(nativePlayerSnapshot().state,()=>onSelect(mode,value));};
- const energyLabel=!energyAvailable?'Dẫn nhịp năng lượng (cần ít nhất 3 bài có waveform NAS)'
+ const resolvedTarget=(modeOverride?:string):QueueReplacementTarget|undefined=>{
+  const base=target?{...target}:{};
+  if(modeOverride)base.mode=modeOverride;
+  if(value!==undefined)base.minutes=value;
+  return (base.title||base.mode||base.trackCount||base.durationSec||base.minutes)?base:undefined;
+ };
+ const select=(mode:PlayPresentation)=>{
+  if(invalid)return;
+  const labelMode=mode==='lyrics'?(target?.mode&&target.mode!=='Phát'?`${target.mode} + Lyrics`:'Phát + Lyrics'):target?.mode;
+  void runQueueReplacement(nativePlayerSnapshot().state,()=>onSelect(mode,value),resolvedTarget(labelMode));
+ };
+ const energyEnabled=energyAvailable&&shufflePrefs.strategy==='smart';
+ const energyLabel=shufflePrefs.strategy!=='smart'?'Dẫn nhịp năng lượng (chỉ áp dụng cho Smart Shuffle)'
+   :!energyAvailable?'Dẫn nhịp năng lượng (cần ít nhất 3 bài có waveform NAS)'
    :shufflePrefs.energyArc==='arc'?'Dẫn nhịp: Vòng cung'
    :shufflePrefs.energyArc==='buildUp'?'Dẫn nhịp: Tăng dần'
    :shufflePrefs.energyArc==='windDown'?'Dẫn nhịp: Êm dần'
    :'Dẫn nhịp năng lượng (NAS Waveform)';
- const energyTitle=!energyAvailable?'Cần ít nhất 3 bài có waveform NAS'
+ const energyTitle=shufflePrefs.strategy!=='smart'?'Chỉ áp dụng cho Smart Shuffle'
+   :!energyAvailable?'Cần ít nhất 3 bài có waveform NAS'
    :shufflePrefs.energyArc==='arc'?'Năng lượng: Vòng cung'
    :shufflePrefs.energyArc==='buildUp'?'Năng lượng: Tăng dần'
    :shufflePrefs.energyArc==='windDown'?'Năng lượng: Êm dần'
    :'Dẫn nhịp năng lượng (NAS)';
  const toggleDuration=()=>{setEditing(v=>{if(!v)setEditingEnergy(false);return !v;});};
- const toggleEnergy=()=>{if(!energyAvailable)return;setEditingEnergy(v=>{if(!v)setEditing(false);return !v;});};
+ const toggleEnergy=()=>{if(!energyEnabled)return;setEditingEnergy(v=>{if(!v)setEditing(false);return !v;});};
  return <div className="shortcut-play-options has-duration" role="group" aria-label="Chọn cách phát">
   <button type="button" onClick={onBack} aria-label="Quay lại các nút phát" title="Quay lại">←</button>
   <button type="button" disabled={disabled} onClick={toggleDuration} aria-label="Giới hạn số phút nghe" aria-expanded={editing} title="Giới hạn số phút nghe">{value&&!invalid?<span>{value}′</span>:<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="1.6"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>}</button>
-  {showShuffleControls&&<button type="button" disabled={disabled||invalid||!energyAvailable} className={`shortcut-energy-arc-btn${energyAvailable&&(shufflePrefs.energyArc!=='off'||editingEnergy)?' is-active':''}`} aria-pressed={energyAvailable&&shufflePrefs.energyArc!=='off'} aria-expanded={energyAvailable&&editingEnergy} aria-label={energyLabel} title={energyTitle} onClick={toggleEnergy}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12c1.8-6 3.7-6 5.5 0s3.7 6 5.5 0 3.7-6 5.5 0 2.2 3.5 3.5 0"/></svg></button>}
-  {onArtistShuffle&&<button type="button" disabled={disabled||invalid} aria-label={oneSongPerArtist?'Shuffle thường':'Shuffle · mỗi nghệ sĩ 1 bài'} title={oneSongPerArtist?'Shuffle thường':'Shuffle · mỗi nghệ sĩ 1 bài'} onClick={()=>void runQueueReplacement(nativePlayerSnapshot().state,()=>onArtistShuffle(value))}><ShortcutActionIcon kind={oneSongPerArtist?'shuffle':'artistShuffle'}/></button>}
+  {showShuffleControls&&<button type="button" disabled={disabled||invalid||!energyEnabled} className={`shortcut-energy-arc-btn${energyEnabled&&(shufflePrefs.energyArc!=='off'||editingEnergy)?' is-active':''}`} aria-pressed={energyEnabled&&shufflePrefs.energyArc!=='off'} aria-expanded={energyEnabled&&editingEnergy} aria-label={energyLabel} title={energyTitle} onClick={toggleEnergy}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12c1.8-6 3.7-6 5.5 0s3.7 6 5.5 0 3.7-6 5.5 0 2.2 3.5 3.5 0"/></svg></button>}
+  {onArtistShuffle&&<button type="button" disabled={disabled||invalid} aria-label={oneSongPerArtist?'Shuffle thường':'Shuffle · mỗi nghệ sĩ 1 bài'} title={oneSongPerArtist?'Shuffle thường':'Shuffle · mỗi nghệ sĩ 1 bài'} onClick={()=>void runQueueReplacement(nativePlayerSnapshot().state,()=>onArtistShuffle(value),resolvedTarget(oneSongPerArtist?'Shuffle':'Mỗi nghệ sĩ 1 bài'))}><ShortcutActionIcon kind={oneSongPerArtist?'shuffle':'artistShuffle'}/></button>}
   {!showShuffleControls&&<button type="button" disabled={disabled||invalid} onClick={()=>select('lyrics')} aria-label="Phát và mở Now Playing + lyrics" title="Phát và mở Now Playing + lyrics"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 10h12M4 15h16M4 20h10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></button>}
   {editing&&<div className="shortcut-duration-editor">
     <label>Phút nghe<input autoFocus type="number" inputMode="numeric" min="1" max="1440" step="1" value={minutes} placeholder="Không giới hạn" onChange={event=>setMinutes(event.target.value)} aria-invalid={invalid}/></label>
     <button type="button" className="shortcut-duration-play" aria-label="Phát" title="Phát" disabled={disabled||invalid} onClick={()=>select('normal')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z" fill="currentColor"/></svg></button>
     {invalid&&<small role="alert">Nhập số nguyên từ 1 đến 1440 phút.</small>}
   </div>}
-  {editingEnergy&&energyAvailable&&<div className="shortcut-energy-editor" role="group" aria-label="Chế độ dẫn nhịp năng lượng">
+  {editingEnergy&&energyEnabled&&<div className="shortcut-energy-editor" role="group" aria-label="Chế độ dẫn nhịp năng lượng">
     <div className="shortcut-energy-modes">
       {([['off','Tắt'],['arc','Vòng cung'],['buildUp','Tăng dần'],['windDown','Êm dần']] as const).map(([mode,label])=>
         <button key={mode} type="button" className={`shortcut-energy-mode-pill${shufflePrefs.energyArc===mode?' is-active':''}`} aria-pressed={shufflePrefs.energyArc===mode} onClick={()=>updateShufflePreferences({energyArc:mode})}>{label}</button>
@@ -747,7 +763,48 @@ export type EnergySource =
   | {kind:'playlist';playlistId:string}
   | {kind:'album';artist:string;title:string;library?:any[]};
 
-export function FromHereActions({label,count,totalCount=count,disabled,onShuffle,onArtistShuffle,onPlay,onPlayAll,oneSongPerArtist=false,fullQueueLines=false,energySource}:{label:ReactNode;count?:number;totalCount?:number;disabled:boolean;onShuffle:(mode?:PlayPresentation,minutes?:number,oldestFirst?:boolean)=>void;onArtistShuffle?:(minutes?:number)=>void;onPlay:(mode?:PlayPresentation,minutes?:number)=>void;onPlayAll?:(mode?:PlayPresentation,minutes?:number)=>void;onLast?:()=>void;oldestFirst?:boolean;oneSongPerArtist?:boolean;fullQueueLines?:boolean;energySource?:EnergySource}) {
+function resolvePreviewTracks(
+  energySource?: EnergySource,
+  startIndex = 0,
+  skipFirst = false,
+  wrap = false,
+): QueuePreviewTrack[] | undefined {
+  let list: QueuePreviewTrack[] = [];
+  if (energySource?.kind === 'tracks') {
+    list = (energySource.tracks || [])
+      .map(t => ({ title: String(t?.title || '').trim(), artist: String(t?.artist || '').trim() || undefined }))
+      .filter(t => !!t.title);
+  } else if (energySource?.kind === 'playlist') {
+    const snap = peekPlaylistSnapshot();
+    const pl = snap?.playlists.find(p => p.id === energySource.playlistId) || (snap?.bestAlbumPlaylist?.id === energySource.playlistId ? snap.bestAlbumPlaylist : undefined);
+    if (pl && snap) {
+      list = pl.items
+        .map(id => snap.tracks[id])
+        .filter(Boolean)
+        .map(t => ({ title: String(t!.title || '').trim(), artist: String(t!.artist || t!.albumArtist || '').trim() || undefined }))
+        .filter(t => !!t.title);
+    }
+  } else if (energySource?.kind === 'album') {
+    const fold = (v: unknown) => String(v || '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('vi').trim();
+    const targetArtist = fold(energySource.artist);
+    const targetAlbum = fold(canonicalAlbum(energySource.artist, energySource.title));
+    const lib = Array.isArray(energySource.library) ? energySource.library : [];
+    list = lib
+      .filter((row: any) => fold(row?.albumArtist || row?.album_artist || row?.artist) === targetArtist && fold(canonicalAlbum(row?.albumArtist || row?.album_artist || row?.artist, row?.album)) === targetAlbum)
+      .sort((a: any, b: any) => (Number(a?.disc_number ?? a?.discNumber ?? 1) - Number(b?.disc_number ?? b?.discNumber ?? 1)) || (Number(a?.track_number ?? a?.trackNumber ?? 999) - Number(b?.track_number ?? b?.trackNumber ?? 999)))
+      .map((row: any) => ({ title: String(row?.title || '').trim(), artist: String(row?.artist || row?.albumArtist || '').trim() || undefined }))
+      .filter(t => !!t.title);
+  }
+  if (list.length <= 1) return undefined;
+  const idx = Math.max(0, Math.min(list.length - 1, startIndex));
+  const ordered = skipFirst
+    ? (wrap ? [...list.slice(idx + 1), ...list.slice(0, idx)] : list.slice(idx + 1))
+    : (wrap ? [...list.slice(idx), ...list.slice(0, idx)] : list.slice(idx));
+  const sliced = ordered.slice(0, 5);
+  return sliced.length ? sliced : undefined;
+}
+
+export function FromHereActions({label,count,totalCount=count,disabled,onShuffle,onArtistShuffle,onPlay,onPlayAll,oneSongPerArtist=false,fullQueueLines=false,energySource,startIndex}:{label:ReactNode;count?:number;totalCount?:number;disabled:boolean;onShuffle:(mode?:PlayPresentation,minutes?:number,oldestFirst?:boolean)=>void;onArtistShuffle?:(minutes?:number)=>void;onPlay:(mode?:PlayPresentation,minutes?:number)=>void;onPlayAll?:(mode?:PlayPresentation,minutes?:number)=>void;onLast?:()=>void;oldestFirst?:boolean;oneSongPerArtist?:boolean;fullQueueLines?:boolean;energySource?:EnergySource;startIndex?:number}) {
   const [presentationOptions,setPresentationOptions]=useState<'fromHere'|'all'|'shuffle'|'oldestFirst'|null>(null);
   const [energyAvailable,setEnergyAvailable]=useState<boolean>(false);
   useEffect(()=>{
@@ -783,12 +840,29 @@ export function FromHereActions({label,count,totalCount=count,disabled,onShuffle
     })();
     return()=>{active=false;};
   },[presentationOptions,energySource]);
+  const extractLabelText=(node:ReactNode):string|undefined=>{
+    if(typeof node==='string')return node.trim()||undefined;
+    if(typeof node==='number')return String(node);
+    if(node&&typeof node==='object'&&'props' in node){
+      const props=(node as {props?:{name?:unknown;title?:unknown;children?:ReactNode}}).props;
+      if(typeof props?.name==='string'&&props.name.trim())return props.name.trim();
+      if(typeof props?.title==='string'&&props.title.trim())return props.title.trim();
+      if(props?.children!==undefined)return extractLabelText(props.children);
+    }
+    return undefined;
+  };
+  const targetTitle=extractLabelText(label);
+  const shuffleModeLabel=oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':'Shuffle';
+  const presentationModeLabel=presentationOptions==='shuffle'?shuffleModeLabel:presentationOptions==='oldestFirst'?'Lâu chưa nghe':presentationOptions==='fromHere'&&onPlayAll?'Phát từ đây':'Phát';
+  const fromHerePreview=useMemo(()=>resolvePreviewTracks(energySource,startIndex??0,false,false),[energySource,startIndex]);
+  const playAllPreview=useMemo(()=>resolvePreviewTracks(energySource,startIndex??0,false,true),[energySource,startIndex]);
+  const presentationPreview=presentationOptions==='fromHere'?fromHerePreview:presentationOptions==='all'?playAllPreview:undefined;
   return <div className={`shortcut-native-play-row shortcut-from-here-actions${onPlayAll?" has-play-all":""}`}>
-    {presentationOptions?<PlayPresentationChoices disabled={disabled} showShuffleControls={presentationOptions==='shuffle'} energyAvailable={energyAvailable} oneSongPerArtist={oneSongPerArtist} onArtistShuffle={presentationOptions==='shuffle'?onArtistShuffle:undefined} onBack={()=>setPresentationOptions(null)} onSelect={(mode,minutes)=>presentationOptions==='shuffle'?onShuffle(mode,minutes,false):presentationOptions==='oldestFirst'?onShuffle(mode,minutes,true):(presentationOptions==='all'?onPlayAll:onPlay)?.(mode,minutes)}/>:<>
-      <PlayOptionsButton className="shortcut-icon-action shortcut-from-here-shuffle" disabled={disabled} label={oneSongPerArtist?'Xáo trộn · mỗi nghệ sĩ 1 bài':'Xáo trộn phát từ đây'} onPlay={()=>onShuffle('normal',undefined,false)} onOptions={()=>setPresentationOptions('shuffle')}><ShortcutIconLabel label={oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':'Xáo trộn từ đây'} kind={oneSongPerArtist?'artistShuffle':'shuffle'}/><QueueActionCount count={totalCount}/></PlayOptionsButton>
-      {onPlayAll&&<PlayOptionsButton className="shortcut-icon-action" disabled={disabled} label="Phát bài này và toàn danh sách" onPlay={()=>onPlayAll()} onOptions={()=>setPresentationOptions('all')}><QueueScopeIcon all fullLines={fullQueueLines}/><QueueActionCount count={totalCount}/></PlayOptionsButton>}
-      <PlayOptionsButton className="shortcut-icon-action" disabled={disabled} label="Phát từ đây" onPlay={()=>onPlay()} onOptions={()=>setPresentationOptions('fromHere')}><QueueFirstPlayIcon fullLines={fullQueueLines}/><QueueActionCount count={count}/></PlayOptionsButton>
-      <PlayOptionsButton className="shortcut-icon-action" disabled={disabled} label="Phát theo Last played" onPlay={()=>onShuffle('normal',undefined,true)} onOptions={()=>setPresentationOptions('oldestFirst')}><ShortcutIconLabel label="Bài lâu chưa nghe trước" kind="oldestFirst"/><QueueActionCount count={totalCount}/></PlayOptionsButton>
+    {presentationOptions?<PlayPresentationChoices disabled={disabled} target={{title:targetTitle,mode:presentationModeLabel,trackCount:presentationOptions==='fromHere'?count:totalCount,previewTracks:presentationPreview}} showShuffleControls={presentationOptions==='shuffle'} energyAvailable={energyAvailable} oneSongPerArtist={oneSongPerArtist} onArtistShuffle={presentationOptions==='shuffle'?onArtistShuffle:undefined} onBack={()=>setPresentationOptions(null)} onSelect={(mode,minutes)=>presentationOptions==='shuffle'?onShuffle(mode,minutes,false):presentationOptions==='oldestFirst'?onShuffle(mode,minutes,true):(presentationOptions==='all'?onPlayAll:onPlay)?.(mode,minutes)}/>:<>
+      <PlayOptionsButton className="shortcut-icon-action shortcut-from-here-shuffle" disabled={disabled} target={{title:targetTitle,mode:shuffleModeLabel,trackCount:totalCount}} label={oneSongPerArtist?'Xáo trộn · mỗi nghệ sĩ 1 bài':'Xáo trộn phát từ đây'} onPlay={()=>onShuffle('normal',undefined,false)} onOptions={()=>setPresentationOptions('shuffle')}><ShortcutIconLabel label={oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':'Xáo trộn từ đây'} kind={oneSongPerArtist?'artistShuffle':'shuffle'}/><QueueActionCount count={totalCount}/></PlayOptionsButton>
+      {onPlayAll&&<PlayOptionsButton className="shortcut-icon-action" disabled={disabled} target={{title:targetTitle,mode:'Phát',trackCount:totalCount,previewTracks:playAllPreview}} label="Phát bài này và toàn danh sách" onPlay={()=>onPlayAll()} onOptions={()=>setPresentationOptions('all')}><QueueScopeIcon all fullLines={fullQueueLines}/><QueueActionCount count={totalCount}/></PlayOptionsButton>}
+      <PlayOptionsButton className="shortcut-icon-action" disabled={disabled} target={{title:targetTitle,mode:onPlayAll?'Phát từ đây':'Phát',trackCount:count,previewTracks:fromHerePreview}} label="Phát từ đây" onPlay={()=>onPlay()} onOptions={()=>setPresentationOptions('fromHere')}><QueueFirstPlayIcon fullLines={fullQueueLines}/><QueueActionCount count={count}/></PlayOptionsButton>
+      <PlayOptionsButton className="shortcut-icon-action" disabled={disabled} target={{title:targetTitle,mode:'Lâu chưa nghe',trackCount:totalCount}} label="Phát theo Last played" onPlay={()=>onShuffle('normal',undefined,true)} onOptions={()=>setPresentationOptions('oldestFirst')}><ShortcutIconLabel label="Bài lâu chưa nghe trước" kind="oldestFirst"/><QueueActionCount count={totalCount}/></PlayOptionsButton>
     </>}
   </div>;
 }
@@ -1186,7 +1260,9 @@ export function ShortcutProvider({c,vm,children}:{c:Ctx;vm?:VM|null;children:Rea
     setBulkBusy('play');
     try {
       const currentPlayerState=nativePlayerSnapshot().state;
-      if(hasUnfinishedQueue(currentPlayerState)&&!await confirmQueueReplacement(currentPlayerState))return;
+      const selectedList=selectedInDisplayOrder();
+      const selectedDurSec=selectedList.reduce((sum,[,item])=>sum+Math.max(0,Number(item.durationSeconds||0)),0);
+      if(hasUnfinishedQueue(currentPlayerState)&&!await confirmQueueReplacement(currentPlayerState,{title:'Các bài đã chọn',mode:shuffle?'Shuffle':'Phát',trackCount:selectedList.length,durationSec:selectedDurSec||undefined,previewTracks:!shuffle&&selectedList.length>1?selectedList.slice(0,5).map(([,item])=>({title:item.title,artist:item.artist})):undefined}))return;
       const items=selectedInDisplayOrder().map(([,item])=>item.queueContext?.kind==='nativeQueue'
         ? item.queueContext.items[item.queueContext.index] || {persistentId:item.applePid,storeId:item.storeId,catalogUrl:item.catalogUrl,artist:item.artist,title:item.title,album:item.album}
         : {persistentId:item.applePid,storeId:item.storeId,catalogUrl:item.catalogUrl,artist:item.artist,title:item.title,album:item.album});
@@ -1491,14 +1567,14 @@ function ShortcutEntityHistoryChart({detail,state,name}:{detail:{currentRank?:nu
   </ShortcutHistoryFrame>;
 }
 
-function PlayOptionsButton({disabled,label,children,onPlay,onOptions,className="shortcut-native-primary"}:{disabled:boolean;label:string;children:ReactNode;onPlay:()=>void;onOptions:()=>void;className?:string}) {
+function PlayOptionsButton({disabled,label,children,onPlay,onOptions,className="shortcut-native-primary",target}:{disabled:boolean;label:string;children:ReactNode;onPlay:()=>void;onOptions:()=>void;className?:string;target?:QueueReplacementTarget}) {
  const latest=useRef(onOptions);latest.current=onOptions;
  const gesture=useMemo(()=>longPress(()=>latest.current()),[]);
  useEffect(()=>()=>gesture.cancel(),[gesture]);
  return <button type="button" className={className} disabled={disabled} aria-label={label} aria-description="Nhấn giữ để chọn cách phát"
  onPointerDown={event=>{if(event.button!==0||!event.isPrimary)return;event.stopPropagation();event.currentTarget.setPointerCapture(event.pointerId);gesture.start(event.clientX,event.clientY);}}
  onPointerMove={event=>gesture.move(event.clientX,event.clientY)} onPointerUp={()=>gesture.end()} onPointerCancel={()=>gesture.cancel()}
- onContextMenu={event=>{event.preventDefault();gesture.cancel();onOptions();}} onKeyDown={event=>{if(event.key==='F10'&&event.shiftKey){event.preventDefault();onOptions();}}} onClick={event=>{event.stopPropagation();if(!gesture.consumeClick()){if(label==='Play/Pause')onPlay();else void runQueueReplacement(nativePlayerSnapshot().state,onPlay);}}}>{children}</button>;
+ onContextMenu={event=>{event.preventDefault();gesture.cancel();onOptions();}} onKeyDown={event=>{if(event.key==='F10'&&event.shiftKey){event.preventDefault();onOptions();}}} onClick={event=>{event.stopPropagation();if(!gesture.consumeClick()){if(label==='Play/Pause')onPlay();else void runQueueReplacement(nativePlayerSnapshot().state,onPlay,target);}}}>{children}</button>;
 }
 
 export function PlayNextMetricButton({entity,disabled=false,children}:{entity:ShortcutEntity;disabled?:boolean;children:ReactNode}) {
@@ -2175,13 +2251,13 @@ function ShortcutSheet({entity:e,c,vm,canBack,entry,anchor,open:onOpen,back:onBa
       </div>}
       {!e.actionsOnly&&e.kind!=='song'&&!(IOS_APP||BROWSER_PREVIEW)&&<ShortcutEntityHistoryChart detail={entityHistoryDetail} state={historyState} name={e.title || e.artist}/>}
       {nativeControls&&<div className="shortcut-native-group" role="group" aria-label="Điều khiển và hàng chờ Apple Music">
-        {playOptions?<PlayPresentationChoices disabled={nativeControlsDisabled} onBack={()=>setPlayOptions(false)} onSelect={(mode,minutes)=>void nativeMusic('play',mode,minutes)}/>:<div className={`shortcut-native-controls`}>
+        {playOptions?<PlayPresentationChoices disabled={nativeControlsDisabled} target={{title:e.title||e.artist,trackCount:e.kind==='song'?1:undefined,durationSec:e.durationSeconds}} onBack={()=>setPlayOptions(false)} onSelect={(mode,minutes)=>void nativeMusic('play',mode,minutes)}/>:<div className={`shortcut-native-controls`}>
           <button type="button" disabled={nativeControlsDisabled} aria-label="Play next" aria-description="Play next" onClick={()=>void nativeMusic('next')}><span aria-hidden="true">{nativeBusy==='next'?'…':<NativeControlIcon kind="next"/>}</span></button>
           <button type="button" disabled={nativeControlsDisabled} aria-label="Phát sau" aria-description="Phát sau" onClick={()=>void nativeMusic('after')}><span aria-hidden="true">{nativeBusy==='after'?'…':<NativeControlIcon kind="after"/>}</span></button>
-          <PlayOptionsButton disabled={nativeControlsDisabled} label={nativePrimaryAction==='play'?'Phát':'Play/Pause'} onPlay={()=>void nativeMusic(nativePrimaryAction)} onOptions={()=>setPlayOptions(value=>!value)}><span aria-hidden="true">{nativeBusy===nativePrimaryAction?'…':<NativeControlIcon kind={nativePrimaryAction}/>}</span></PlayOptionsButton>
+          <PlayOptionsButton disabled={nativeControlsDisabled} target={{title:e.title||e.artist,trackCount:e.kind==='song'?1:undefined,durationSec:e.durationSeconds}} label={nativePrimaryAction==='play'?'Phát':'Play/Pause'} onPlay={()=>void nativeMusic(nativePrimaryAction)} onOptions={()=>setPlayOptions(value=>!value)}><span aria-hidden="true">{nativeBusy===nativePrimaryAction?'…':<NativeControlIcon kind={nativePrimaryAction}/>}</span></PlayOptionsButton>
           <button type="button" disabled={nativeControlsDisabled} aria-label="Play last" aria-description="Play last" onClick={()=>void nativeMusic('last')}><span aria-hidden="true">{nativeBusy==='last'?'…':<NativeControlIcon kind="last"/>}</span></button>
         </div>}
-        {e.queueContext?<FromHereActions key={shortcutKey(e)} label={queueLabel} count={queueRemaining} totalCount={queueTotal} disabled={(!IOS_APP&&!BROWSER_PREVIEW)||nativeQueueBusy||!!nativeBusy} oneSongPerArtist={e.queueContext.kind==='playlist'&&isOneSongPerArtist({kind:'playlist',id:e.queueContext.playlistId,title:queueLabel})} energySource={e.queueContext.kind==='playlist'?{kind:'playlist',playlistId:e.queueContext.playlistId}:e.queueContext.kind==='album'?{kind:'album',artist:e.queueContext.artist,title:e.queueContext.album,library:vm?.nowPlayingLibrary||vm?.playlistLibrary}:{kind:'tracks',tracks:e.queueContext.items}} onShuffle={(mode,minutes,oldestFirst)=>void nativeShuffleFromHere(mode,minutes,oldestFirst,!oldestFirst&&e.queueContext?.kind==='playlist'&&isOneSongPerArtist({kind:'playlist',id:e.queueContext.playlistId,title:queueLabel}))} onArtistShuffle={e.queueContext.kind==='playlist'?(()=>{const playlistId=e.queueContext.playlistId;return (minutes?:number)=>void nativeShuffleFromHere('normal',minutes,false,!isOneSongPerArtist({kind:'playlist',id:playlistId,title:queueLabel}));})():undefined} onPlay={(mode,minutes)=>void nativeQueueFromHere(mode,false,minutes)} onPlayAll={(mode,minutes)=>void nativeQueueFromHere(mode,true,minutes)} onLast={()=>void nativeLastFromHere()}/>:null}
+        {e.queueContext?<FromHereActions key={shortcutKey(e)} label={queueLabel} count={queueRemaining} totalCount={queueTotal} startIndex={e.queueContext.index} disabled={(!IOS_APP&&!BROWSER_PREVIEW)||nativeQueueBusy||!!nativeBusy} oneSongPerArtist={e.queueContext.kind==='playlist'&&isOneSongPerArtist({kind:'playlist',id:e.queueContext.playlistId,title:queueLabel})} energySource={e.queueContext.kind==='playlist'?{kind:'playlist',playlistId:e.queueContext.playlistId}:e.queueContext.kind==='album'?{kind:'album',artist:e.queueContext.artist,title:e.queueContext.album,library:vm?.nowPlayingLibrary||vm?.playlistLibrary}:{kind:'tracks',tracks:e.queueContext.items}} onShuffle={(mode,minutes,oldestFirst)=>void nativeShuffleFromHere(mode,minutes,oldestFirst,!oldestFirst&&e.queueContext?.kind==='playlist'&&isOneSongPerArtist({kind:'playlist',id:e.queueContext.playlistId,title:queueLabel}))} onArtistShuffle={e.queueContext.kind==='playlist'?(()=>{const playlistId=e.queueContext.playlistId;return (minutes?:number)=>void nativeShuffleFromHere('normal',minutes,false,!isOneSongPerArtist({kind:'playlist',id:playlistId,title:queueLabel}));})():undefined} onPlay={(mode,minutes)=>void nativeQueueFromHere(mode,false,minutes)} onPlayAll={(mode,minutes)=>void nativeQueueFromHere(mode,true,minutes)} onLast={()=>void nativeLastFromHere()}/>:null}
       </div>}
       {showIncludedOnly&&<div className="shortcut-included-only">
         <div className="shortcut-included-only-heading"><strong>Playlist chứa bài</strong></div>

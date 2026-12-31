@@ -233,7 +233,12 @@ final class AppBridgeViewController: CAPBridgeViewController {
 
     private var vuPresentationActive = false
     private var landscapePresentationActive = false
+    private var cyclingPresentationActive = false
+    private var cyclingDimmed = false
     private var previousIdleTimerDisabled: Bool?
+    private var previousCyclingIdleTimerDisabled: Bool?
+    private var previousCyclingBrightness: CGFloat?
+    private var cyclingLifecycleObservers: [NSObjectProtocol] = []
     private var previousOrientation: UIInterfaceOrientation = .portrait
 
     private var shouldPreferLandscape: Bool {
@@ -276,9 +281,81 @@ final class AppBridgeViewController: CAPBridgeViewController {
         }
         StatsPlayerDiagnostics.shared.record("vu-presentation", ["enabled": enabled])
         vuPresentationActive = enabled
-        UIApplication.shared.isIdleTimerDisabled = enabled ? true : (previousIdleTimerDisabled ?? false)
+        UIApplication.shared.isIdleTimerDisabled = enabled ? true : (cyclingPresentationActive ? true : (previousIdleTimerDisabled ?? false))
         if !enabled { previousIdleTimerDisabled = nil }
         applyOrientationPreference(wasLandscape: wasLandscape)
+    }
+
+    private func installCyclingLifecycleObserversIfNeeded() {
+        guard cyclingLifecycleObservers.isEmpty else { return }
+        let resign = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.cyclingPresentationActive else { return }
+            if let saved = self.previousCyclingBrightness {
+                UIScreen.main.brightness = saved
+            }
+        }
+        let becomeActive = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.cyclingPresentationActive else { return }
+            UIApplication.shared.isIdleTimerDisabled = true
+            if self.cyclingDimmed {
+                self.previousCyclingBrightness = UIScreen.main.brightness
+                UIScreen.main.brightness = 0.0
+            }
+        }
+        let terminate = NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.cyclingPresentationActive else { return }
+            if let saved = self.previousCyclingBrightness {
+                UIScreen.main.brightness = saved
+            }
+        }
+        cyclingLifecycleObservers = [resign, becomeActive, terminate]
+    }
+
+    func setCyclingPresentation(_ enabled: Bool, dimmed: Bool) {
+        installCyclingLifecycleObserversIfNeeded()
+        if enabled {
+            if !cyclingPresentationActive {
+                previousCyclingIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+                previousCyclingBrightness = UIScreen.main.brightness
+                cyclingPresentationActive = true
+                StatsPlayerDiagnostics.shared.record("cycling-presentation", ["enabled": true, "dimmed": dimmed])
+            }
+            UIApplication.shared.isIdleTimerDisabled = true
+            if dimmed {
+                if !cyclingDimmed {
+                    previousCyclingBrightness = UIScreen.main.brightness
+                }
+                cyclingDimmed = true
+                UIScreen.main.brightness = 0.0
+            } else {
+                cyclingDimmed = false
+                if let saved = previousCyclingBrightness {
+                    UIScreen.main.brightness = saved
+                }
+            }
+        } else if cyclingPresentationActive {
+            StatsPlayerDiagnostics.shared.record("cycling-presentation", ["enabled": false])
+            if let saved = previousCyclingBrightness {
+                UIScreen.main.brightness = saved
+            }
+            cyclingPresentationActive = false
+            cyclingDimmed = false
+            UIApplication.shared.isIdleTimerDisabled = vuPresentationActive ? true : (previousCyclingIdleTimerDisabled ?? false)
+            previousCyclingIdleTimerDisabled = nil
+            previousCyclingBrightness = nil
+        }
     }
 
     func setLandscapePresentation(_ enabled: Bool) {
@@ -373,6 +450,7 @@ final class StatsMusicPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "waveformEnergies", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setVUPresentation", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setLandscapePresentation", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setCyclingPresentation", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "generateWaveform", returnType: CAPPluginReturnPromise)
     ]
     private let allowedPaths: Set<String> = [
@@ -503,6 +581,19 @@ final class StatsMusicPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             controller.setLandscapePresentation(enabled)
+            call.resolve()
+        }
+    }
+
+    @objc func setCyclingPresentation(_ call: CAPPluginCall) {
+        let enabled = call.getBool("enabled") ?? false
+        let dimmed = call.getBool("dimmed") ?? false
+        DispatchQueue.main.async { [weak self] in
+            guard let controller = self?.bridge?.viewController as? AppBridgeViewController else {
+                call.reject("Không mở được chế độ Đạp xe.")
+                return
+            }
+            controller.setCyclingPresentation(enabled, dimmed: dimmed)
             call.resolve()
         }
     }

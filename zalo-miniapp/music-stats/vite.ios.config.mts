@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
+import { previewAutoStop } from "./vite-auto-stop.mts";
 
 function iosNativeBundle(): Plugin {
   const diagnostics = process.env.STATS_MOTION_DIAGNOSTICS === "1";
@@ -46,7 +47,7 @@ function iosViewportLock(): Plugin {
 }
 
 export default defineConfig(({ command }) => ({
-  plugins: [react(), iosNativeBundle(), iosViewportLock()],
+  plugins: [previewAutoStop(), react(), iosNativeBundle(), iosViewportLock()],
   base: "./",
   envDir: process.cwd(),
   define: {

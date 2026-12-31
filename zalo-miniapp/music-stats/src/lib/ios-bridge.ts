@@ -162,6 +162,7 @@ const StatsMusic = registerPlugin<{
   request(options: {path: string; params: Record<string, string>}): Promise<{status: number; body: string; bodyBase64?: string; contentType?: string}>;
   setVUPresentation(options:{enabled:boolean}): Promise<void>;
   setLandscapePresentation(options:{enabled:boolean}): Promise<void>;
+  setCyclingPresentation(options:{enabled:boolean;dimmed?:boolean}): Promise<void>;
   selectWaveformFolder(): Promise<{configured:boolean;fileCount:number;linkedCount?:number;folder?:string}>;
   reindexWaveformFolder(): Promise<{configured:boolean;fileCount:number;linkedCount?:number;folder?:string}>;
   waveformStatus(options:{title:string;artist:string;album:string}): Promise<NASWaveformStatus>;
@@ -189,6 +190,13 @@ export function setNativeLandscapePresentation(enabled:boolean):Promise<void> {
   if(!IOS_APP||MAC_APP||PREVIEW_PLAYER)return Promise.resolve();
   landscapePresentationRequest=landscapePresentationRequest.catch(()=>{}).then(()=>StatsMusic.setLandscapePresentation({enabled}));
   return landscapePresentationRequest;
+}
+
+let cyclingPresentationRequest: Promise<void> = Promise.resolve();
+export function setNativeCyclingPresentation(enabled:boolean, dimmed=false):Promise<void> {
+  if(!IOS_APP||MAC_APP||PREVIEW_PLAYER)return Promise.resolve();
+  cyclingPresentationRequest=cyclingPresentationRequest.catch(()=>{}).then(()=>StatsMusic.setCyclingPresentation({enabled, dimmed}));
+  return cyclingPresentationRequest;
 }
 
 export type AudioSpectrum={startFrame?:number;frameCount?:number;demo?:boolean;interval:number;windowDuration?:number;duration:number;frequencies:number[];levels:(ArrayLike<number>[])[]};
@@ -619,6 +627,40 @@ export async function loadLocalSongDetailInNativeApp(options: {id: string; asOf:
   return nativePlayerRequest('/local-stats', {
     action: 'song-detail', id: options.id, asOf: options.asOf, lastfmFrom: options.lastfmFrom,
   }, 30_000);
+}
+
+export async function loadLocalCurrentAffinityInNativeApp(options: {asOf: string}): Promise<any | null> {
+  if (!NATIVE_APP || PREVIEW_PLAYER) return null;
+  return nativePlayerRequest('/local-stats', {
+    action: 'affinity-current', asOf: options.asOf,
+  }, 30_000);
+}
+
+export async function loadLocalAllTimeAffinityInNativeApp(options: {asOf: string; lastfmFrom: string; erasJson?: string}): Promise<any | null> {
+  if (!NATIVE_APP || PREVIEW_PLAYER) return null;
+  const query: Record<string, string | number> = {
+    action: 'affinity-alltime', asOf: options.asOf, lastfmFrom: options.lastfmFrom,
+  };
+  if (options.erasJson) query.eras = options.erasJson;
+  return nativePlayerRequest('/local-stats', query, 30_000);
+}
+
+export async function loadLocalAffinityHistoryInNativeApp(options: {trackId: string; asOf: string; lastfmFrom: string; erasJson?: string}): Promise<any | null> {
+  if (!NATIVE_APP || PREVIEW_PLAYER || !options.trackId) return null;
+  const query: Record<string, string | number> = {
+    action: 'affinity-history', trackId: options.trackId, asOf: options.asOf, lastfmFrom: options.lastfmFrom,
+  };
+  if (options.erasJson) query.eras = options.erasJson;
+  return nativePlayerRequest('/local-stats', query, 30_000);
+}
+
+export async function loadLocalStatsActionInNativeApp(action: string, params: Record<string, string | number | undefined> = {}, timeoutMs = 30_000): Promise<any | null> {
+  if (!NATIVE_APP || PREVIEW_PLAYER || !action) return null;
+  const query: Record<string, string | number> = { action };
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') query[k] = v;
+  }
+  return nativePlayerRequest('/local-stats', query, timeoutMs);
 }
 
 export async function loadLocalArtistHistoryInNativeApp(options: {top?: number; months?: number; asOf: string; lastfmFrom: string}): Promise<any | null> {

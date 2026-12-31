@@ -1,13 +1,14 @@
 import {readFileSync,existsSync} from 'node:fs';
 import {standaloneRouter} from "./standalone-router.mts";
 import { discoveryPreview } from "./discovery-preview.mts";
+import { previewAutoStop } from "./vite-auto-stop.mts";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 
 // Shared Mac WebKit bundle and development browser preview; no standalone Zalo release.
 export default defineConfig({
-  plugins: [standaloneRouter(), react(), discoveryPreview(), {
+  plugins: [previewAutoStop(), standaloneRouter(), react(), discoveryPreview(), {
     name:'offline-browser-preview',
     enforce:'pre',
     apply:'serve',

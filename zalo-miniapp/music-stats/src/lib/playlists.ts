@@ -11,7 +11,7 @@ import { fmtH, fmtPlays, per, vn } from './fmt';
 import { elapsedAgeLabel, lastPlayedColor, type MetaItem } from './metadata';
 import { LastGoodStore, cacheScope } from './last-good';
 import { persistentIdKey } from './song-visibility';
-import { IOS_APP, MAC_APP } from '@/config';
+import { BROWSER_PREVIEW, IOS_APP, MAC_APP } from '@/config';
 import { loadLocalPlaylistProjectionSettingsInNativeApp, loadLocalSettingInNativeApp, loadNativePlaylistSnapshotInNativeApp, loadPlaylistPreferencesInNativeApp, savePlaylistPreferenceInNativeApp, syncPlaylistPreferenceCommandsInNativeApp } from './ios-bridge';
 import { decodePlaylistProjectionSettings, PLAYLIST_PROJECTION_INDEX_KEY } from '../../../../shared/playlist-projection-transport';
 import { registerOfflineStore } from './offline-snapshot';
@@ -872,7 +872,7 @@ async function loadLocalPlaylistSnapshot(requireRuleProjection:boolean):Promise<
   let rosterEntry=savedPlaylistRosterEntry();
   let roster=rosterEntry?.data as PlaylistSnapshot|undefined;
   const [native,mirrored,bundled]=await Promise.all([
-    IOS_APP||MAC_APP?loadNativePlaylistSnapshotInNativeApp().catch(()=>null):Promise.resolve(null),
+    (IOS_APP&&!BROWSER_PREVIEW)||MAC_APP?loadNativePlaylistSnapshotInNativeApp().catch(()=>null):Promise.resolve(null),
     mirroredPlaylistProjection(),
     bundledPlaylistSnapshot().catch(()=>undefined),
   ]);
@@ -1107,7 +1107,7 @@ function refreshPlaylistSnapshot() {
   snapshotRefresh = Promise.all([
     serverPlaylistSnapshot(),
     bundledPlaylistSnapshot().catch(()=>undefined),
-    IOS_APP||MAC_APP?loadNativePlaylistSnapshotInNativeApp().catch(()=>null):Promise.resolve(null),
+    (IOS_APP&&!BROWSER_PREVIEW)||MAC_APP?loadNativePlaylistSnapshotInNativeApp().catch(()=>null):Promise.resolve(null),
   ])
     .then(([raw,bundled,native])=>{
       const local=usablePlaylistSnapshot(native)&&playlistSnapshotMatchesNativePlatform(native)?native:undefined;
@@ -1231,7 +1231,7 @@ export function loadPlaylistSnapshot() {
     // Do not put the Mac's 3+ MB native roster transfer in front of an already
     // verified, same-platform LastGood first paint. `loadLocalPlaylistSnapshot`
     // below still hydrates/checks SQLite and refreshes the cache asynchronously.
-    const immediate=IOS_APP||MAC_APP?savedPlaylistDisplaySnapshot():undefined;
+    const immediate=(IOS_APP&&!BROWSER_PREVIEW)||MAC_APP?savedPlaylistDisplaySnapshot():undefined;
     if(!immediate)await hydratePlaylistRosterFile();
     const bundled=await bundledPlaylistSnapshot();
     if(DATA_SOURCE!=='Server')return scopePlaylistSnapshot(bundled);
@@ -1243,7 +1243,7 @@ export function loadPlaylistSnapshot() {
         // Render the durable device snapshot first. Native Media Library and
         // mirrored hidden metadata refresh in the background without delaying
         // route navigation or issuing an HTTP request.
-        if(IOS_APP||MAC_APP){
+        if((IOS_APP&&!BROWSER_PREVIEW)||MAC_APP){
           const refresh=()=>loadLocalPlaylistSnapshot(false).then(raw=>{
             if(raw&&usablePlaylistSnapshot(raw))rememberPlaylistSnapshot(raw,bundled);
           }).catch(()=>{void retryNativePlaylistSnapshot();});
@@ -1258,11 +1258,13 @@ export function loadPlaylistSnapshot() {
         return initial;
       }
     }
-    const local=await loadLocalPlaylistSnapshot(false);
-    if(local&&usablePlaylistSnapshot(local)){
-      const initial=rememberPlaylistSnapshot(local,bundled);
-      if(initial){
-        return initial;
+    if((IOS_APP&&!BROWSER_PREVIEW)||MAC_APP){
+      const local=await loadLocalPlaylistSnapshot(false);
+      if(local&&usablePlaylistSnapshot(local)){
+        const initial=rememberPlaylistSnapshot(local,bundled);
+        if(initial){
+          return initial;
+        }
       }
     }
     const refreshed=await refreshPlaylistSnapshot();
@@ -2314,7 +2316,7 @@ function playlistRankBaseRows(stats:PlaylistStatsResult,excluded?:ReadonlySet<st
   // device-only Apple Music roster while the shared canonical projection is
   // still loading. Mac/iPhone rosters legitimately differ, so that fallback is
   // useful only for standalone preview/local-data modes.
-  if(DATA_SOURCE==='Server'&&(IOS_APP||MAC_APP))return boundedPlaylistCacheSet(playlistRankBaseCache,key,[]);
+  if(DATA_SOURCE==='Server'&&((IOS_APP&&!BROWSER_PREVIEW)||MAC_APP))return boundedPlaylistCacheSet(playlistRankBaseCache,key,[]);
   const rows=hybridPlaylistStats(stats.rows.filter((r:any)=>r.level && !playlistRankExcluded(r.playlist.name) && !playlistRankUserExcluded(r.playlist,excluded)))
     .sort((a:any,b:any)=>b.score-a.score || b.hours-a.hours || b.avg-a.avg
       ||foldedPlaylistText(a.playlist.name).localeCompare(foldedPlaylistText(b.playlist.name),'vi')

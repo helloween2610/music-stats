@@ -1,4 +1,5 @@
 import type { Env } from './index';
+import type { BudgetMode } from './usage';
 import { overviewRange } from './overview';
 
 export type DateRange = { from: string; to: string };
@@ -17,7 +18,11 @@ export type CacheDependencies = {
   playlistProjection?: boolean;
   bonusSettings?: boolean;
   artistCountries?: boolean;
-  /** Reuse cached body for up to N minutes when ONLY plays/bonus-day changed (non-play structural changes always invalidate immediately). */
+  excessPlays?: boolean;
+  notifications?: boolean;
+  randomPlayback?: boolean;
+  albumFavorites?: boolean;
+  /** Reuse cached body for up to N minutes when ONLY plays/activity changed (structural changes always invalidate immediately). */
   softTtlMinutes?: number;
 };
 const FIRST = '0000-01-01';
@@ -47,7 +52,8 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
     if (scope === 'all' || scope === 'ft0424') d.plays = through(end);
     if (p === '/overview' && scope === 'all' && validDate(lastfmFrom)) d.plays = through([end, add(lastfmFrom, -1)].sort().at(-1)!);
     if (p === '/overview') d.albumGroups = true;
-    if ((scope === 'all' || scope === 'ft0424') && asOf >= today) d.softTtlMinutes = 120;
+    if ((scope === 'all' || scope === 'ft0424') && asOf >= today) d.softTtlMinutes = 360;
+    else if (p === '/overview' && /^\d{4}(-\d{2})?$/.test(scope) && asOf >= today) d.softTtlMinutes = 60;
   } else if (['/charts/songs', '/charts/artists'].includes(p)) {
     const w = q.get('window') ?? '1m';
     if (w === 'week' || w === 'month') {
@@ -57,7 +63,7 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
     } else if (w === 'at' || w === 'ft0424' || (p === '/charts/songs' && w === '7d')) {
       // Song 7d ties use all recorded plays through asOf, not just the rolling window.
       d.plays = through(asOf);
-      if ((w === 'at' || w === 'ft0424') && asOf >= today) d.softTtlMinutes = 120;
+      if ((w === 'at' || w === 'ft0424') && asOf >= today) d.softTtlMinutes = 360;
     } else {
       const days = ({ '7d': 7, '15d': 14, '1m': 30, '100d': 100 } as Record<string, number>)[w];
       if (days === undefined) return null;
@@ -66,14 +72,15 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
   } else if (p === '/artists/week') {
     const start = weekStart(asOf);
     d.plays = { from: start, to: add(start, 6) };
+    if (asOf >= today) d.softTtlMinutes = 60;
   } else if (p.startsWith('/artist/')) {
     // Detail includes competitive ranks, total listening series and full calendar week/month ranks.
     d.plays = through([asOf, monthEnd(asOf), add(weekStart(asOf), 6)].sort().at(-1)!);
     d.board = through(asOf);
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (p.startsWith('/song/')) {
     d.plays = through(asOf); d.snapshots = true; d.libraryActivity = true;
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (['/history/current-streaks', '/history/artist-streaks', '/history/album-streaks', '/history/songs', '/history/song-streaks', '/history/song-ranks', '/history/artists'].includes(p)) {
     d.plays = through(asOf); d.snapshots = true;
     // A newly added, unplayed library track cannot change historical output.
@@ -81,32 +88,54 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
     d.library = 'history';
     // Full song history derives lastPlayedAt from plays; only scoped history reads native last_played.
     if (p === '/history/song-ranks') d.libraryActivity = true;
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (['/history/eras-input', '/history/longevity-index', '/history/track-hours'].includes(p)) {
     d.plays = through(asOf);
     if (p === '/history/eras-input') d.albumGroups = true;
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (p === '/milestones') {
     d.plays = through(asOf); d.snapshots = true; d.albumGroups = true; d.artistRanking = true;
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (['/artists/alltime', '/points/artists'].includes(p)) {
     d.plays = through(asOf); d.board = through(asOf);
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (['/summary', '/daily', '/charts/albums', '/history/albums', '/history/albums-summary', '/ratings'].includes(p)) {
     // Summary includes lifetime totals; daily includes the historical weekday average.
     d.plays = through(asOf);
     if (['/charts/albums', '/history/albums', '/history/albums-summary'].includes(p)) d.albumGroups = true;
     if (p === '/ratings') d.libraryRatings = true;
-    if (asOf >= today) d.softTtlMinutes = ['/summary', '/daily'].includes(p) ? 30 : 120;
+    if (asOf >= today) d.softTtlMinutes = ['/summary', '/daily'].includes(p) ? 60 : 360;
   } else if (p === '/star-up') {
     d.plays = { from: lastfmFrom, to: asOf }; d.libraryRatings = true; d.playlists = true;
     q.set('_cacheSchema', 'marvis-bounded-v2');
   } else if (p === '/library/tracks') {
     d.plays = 'all'; d.library = 'full'; dated = false;
+  } else if (p === '/library') {
+    d.plays = 'all'; dated = false; d.softTtlMinutes = 60;
+  } else if (p === '/library/title-rules') {
+    delete d.library; dated = false;
+  } else if (p === '/notifications') {
+    d.plays = 'all'; d.libraryRatings = true; d.notifications = true; delete d.rules; dated = false; d.softTtlMinutes = 60;
+  } else if (p === '/settings/excess-plays') {
+    d.plays = 'all'; d.libraryActivity = true; d.excessPlays = true; delete d.rules; dated = false; d.softTtlMinutes = 120;
+  } else if (p === '/settings/random-playback') {
+    delete d.library; delete d.rules; d.randomPlayback = true; dated = false;
+  } else if (p === '/settings/album-favorites') {
+    delete d.library; delete d.rules; d.albumFavorites = true; dated = false;
+  } else if (p === '/settings/song-merges') {
+    dated = false;
+  } else if (p === '/integrity/report') {
+    d.plays = 'all'; dated = false; d.softTtlMinutes = 360;
+  } else if (p === '/history/day') {
+    const rawDate = (q.get('date') || today).trim();
+    const day = validDate(rawDate) ? rawDate : today;
+    q.set('date', day);
+    asOf = day;
+    d.plays = { from: day, to: day };
   } else if (p === '/release-years') {
     delete d.rules; dated = false;
   } else if (p === '/settings/playlist-ranking/projection') {
-    d.plays = 'all'; d.playlistProjection = true; delete d.rules; dated = false; d.softTtlMinutes = 30;
+    d.plays = 'all'; d.playlistProjection = true; delete d.rules; dated = false; d.softTtlMinutes = 60;
   } else if (p === '/bonus/dashboard') {
     const rawFrom = q.get('from') || add(today, -29);
     const rawTo = q.get('to') || today;
@@ -118,7 +147,7 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
     asOf = effAsOf;
     d.plays = through(effAsOf);
     d.bonusSettings = true;
-    if (effAsOf >= today) d.softTtlMinutes = 120;
+    if (effAsOf >= today) d.softTtlMinutes = 360;
   } else if (p === '/bonus/track') {
     if (!q.get('trackId')) return null;
     const rawTo = q.get('to') || '';
@@ -126,12 +155,15 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
     asOf = effAsOf;
     d.plays = through(effAsOf);
     d.bonusSettings = true;
-    if (effAsOf >= today) d.softTtlMinutes = 120;
+    if (effAsOf >= today) d.softTtlMinutes = 360;
   } else if (p === '/insights/affinity') {
     d.plays = through(asOf);
+  } else if (p === '/insights/affinity-alltime' || p === '/insights/affinity-history') {
+    d.plays = through(asOf);
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (p === '/insights/lifecycle') {
     d.plays = through(asOf);
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (p === '/insights/calendar') {
     const rawFrom = (q.get('from') || `${today.slice(0, 4)}-01-01`).trim();
     const rawTo = (q.get('to') || today).trim();
@@ -152,7 +184,7 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
     d.plays = { from, to: effTo };
   } else if (p === '/insights/personal-records') {
     d.plays = through(asOf); d.snapshots = true; d.board = through(asOf); d.albumGroups = true; d.artistRanking = true;
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (p === '/insights/world-map') {
     const rawFrom = (q.get('from') || '').trim();
     const rawTo = (q.get('to') || '').trim();
@@ -162,13 +194,19 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
     d.artistCountries = true;
     dated = hasRange;
     if (hasRange) asOf = effTo;
-    if (!hasRange || effTo >= today) d.softTtlMinutes = 120;
+    if (!hasRange || effTo >= today) d.softTtlMinutes = 360;
   } else if (p === '/insights/simulator-input') {
     d.plays = through(asOf); d.bonusSettings = true;
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
+  } else if (p === '/insights/affinity-alltime') {
+    d.plays = through(asOf); d.bonusSettings = true;
+    if (asOf >= today) d.softTtlMinutes = 360;
+  } else if (p === '/insights/affinity-history') {
+    d.plays = through(asOf); d.bonusSettings = true;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (['/memories/on-this-day', '/memories/on-this-month', '/memories/story'].includes(p)) {
     d.plays = through(asOf);
-    if (asOf >= today) d.softTtlMinutes = 120;
+    if (asOf >= today) d.softTtlMinutes = 360;
   } else if (p === '/board') {
     d.board = 'all'; dated = false;
   } else return null;
@@ -184,6 +222,9 @@ export function requestDependencies(url: URL, today: string, lastfmFrom = '2024-
   if (p.startsWith('/artist/') || p === '/artists/alltime') q.set('_cacheSchema', 'artist-effective-v1');
   if (p === '/history/period') q.set('_cacheSchema', 'effective-checkpoints-v1');
   if (p === '/charts/songs' && (q.get('window') ?? '1m') === 'at') q.set('_cacheSchema', 'alltime-rule-v2');
+  if (p === '/insights/lifecycle' || p === '/insights/personal-records' || p === '/history/eras-input' || p === '/insights/simulator-input') {
+    q.delete('v'); q.delete('t');
+  }
   const query = [...q.entries()].sort(([a, av], [b, bv]) => a.localeCompare(b) || av.localeCompare(bv));
   return { key: p + '?' + new URLSearchParams(query).toString(), dependencies: d };
 }
@@ -193,19 +234,19 @@ export function memoDependencies(key: string): CacheDependencies | null {
   // The formula is already part of the key. Use revision caching for this
   // newer key as well, so rank-setting writes cannot evict every closed month.
   const formulaChart = key.match(/^songs-at-v2\|(\d{4}-\d{2}-\d{2})\|[^|]+$/);
-  if (formulaChart && validDate(formulaChart[1])) return { ...base(), plays: through(formulaChart[1]), ...(formulaChart[1] >= vnToday ? { softTtlMinutes: 120 } : {}) };
+  if (formulaChart && validDate(formulaChart[1])) return { ...base(), plays: through(formulaChart[1]), ...(formulaChart[1] >= vnToday ? { softTtlMinutes: 360 } : {}) };
   const match = key.match(/^(artist-ranks|songs-at|ratings|month-totals|points)\|(\d{4}-\d{2}-\d{2})$/);
   if (match && validDate(match[2])) return {
     ...base(), plays: through(match[2]),
     ...(['artist-ranks','points'].includes(match[1]) ? { artistRanking: true } : {}),
     ...(match[1] === 'ratings' ? { libraryRatings: true } : {}),
     ...(match[1] === 'points' ? { board: through(match[2]) } : {}),
-    ...(match[2] >= vnToday ? { softTtlMinutes: 120 } : {}),
+    ...(match[2] >= vnToday ? { softTtlMinutes: 360 } : {}),
   };
   const discovery = key.match(/^discovery-tracks:v2:(\d{4}-\d{2}-\d{2})$/);
-  if (discovery) return { library: 'core', libraryActivity: true, libraryRatings: true, plays: through(discovery[1]) };
-  if (key === 'search-index') return { library: 'core', plays: 'all', softTtlMinutes: 120 };
-  if (key === 'album-activity') return { library: 'core', plays: 'all', softTtlMinutes: 60 };
+  if (discovery) return { library: 'core', libraryActivity: true, libraryRatings: true, plays: through(discovery[1]), ...(discovery[1] >= vnToday ? { softTtlMinutes: 360 } : {}) };
+  if (key === 'search-index') return { library: 'core', plays: 'all', softTtlMinutes: 360 };
+  if (key === 'album-activity') return { library: 'core', plays: 'all', softTtlMinutes: 120 };
   return null;
 }
 
@@ -236,13 +277,16 @@ export function revisionQuery(d: CacheDependencies) {
   if (d.playlistProjection) structural.push(counter('playlist-projection'));
   if (d.bonusSettings) structural.push("COALESCE((SELECT value FROM settings WHERE key='all_time_ranking_formula_v1'),'')");
   if (d.artistCountries) structural.push("COALESCE((SELECT value FROM settings WHERE key='artist-countries:v1'),'')");
+  if (d.excessPlays) structural.push(counter('excess-plays'));
+  if (d.notifications) structural.push(counter('notifications'));
+  if (d.randomPlayback) structural.push(counter('random-playback'));
+  if (d.albumFavorites) structural.push(counter('album-favorites'));
   // Native playlist imports always bump this counter, even without a track change.
   if (d.playlists) structural.push("COALESCE((SELECT value FROM settings WHERE key='data_version'),'0')");
   if (d.albumGroups) structural.push("COALESCE((SELECT value FROM settings WHERE key='album_groups_v1'),'')");
   if (d.library === 'full') structural.push('COALESCE((SELECT generation FROM library_generation WHERE id=1),0)');
   if (d.library === 'core') structural.push(counter('library-core'));
   if (d.library === 'history') structural.push(counter('library-history'));
-  if (d.libraryActivity) structural.push(counter('library-activity'));
   if (d.libraryRatings) structural.push(counter('library-ratings'));
   if (d.rules) structural.push(counter('rules'));
   if (d.plays) {
@@ -256,6 +300,8 @@ export function revisionQuery(d: CacheDependencies) {
     playParts.push(range('plays', d.plays));
     playParts.push(range('bonus', d.plays));
   }
+  // Passive native play/skip/last_played counters are listening activity, not structural edits.
+  if (d.libraryActivity) playParts.push(counter('library-activity'));
   const structSql = structural.map(p => `CAST(${p} AS TEXT)`).join(" || ':' || ");
   const playSql = playParts.length ? playParts.map(p => `CAST(${p} AS TEXT)`).join(" || ':' || ") : "'0'";
   return { sql: `(${structSql}) || '|' || (${playSql})`, args };
@@ -264,25 +310,63 @@ export function revisionQuery(d: CacheDependencies) {
 const flights = new WeakMap<object, Map<string, Promise<{body: string; status: number; headers: Record<string, string>}>>>();
 export const STATISTICS_CACHE_SCHEMA = 'dependencies-v2:inactivity-ranking-v1:';
 const SCHEMA = STATISTICS_CACHE_SCHEMA;
-/** No TTL for exact revision match; optional softTtlMinutes reuses cached body when only plays changed. */
-export async function cachedByDependencies(env: Env, key: string, dependencies: CacheDependencies, compute: () => Promise<Response>): Promise<Response> {
+/** No TTL for exact revision match; optional softTtlMinutes reuses cached body when only plays/activity changed. */
+export async function cachedByDependencies(
+  env: Env,
+  key: string,
+  dependencies: CacheDependencies,
+  compute: () => Promise<Response>,
+  budget: BudgetMode = 'normal',
+): Promise<Response> {
   key = SCHEMA + env.LASTFM_FROM + ':' + key;
   const query = revisionQuery(dependencies);
   const getRevision = () => env.DB.prepare(`SELECT ${query.sql} AS revision`).bind(...query.args).first<{revision: string}>();
   let revision: string;
   try { revision = (await getRevision())!.revision; }
   catch { return compute(); } // Missing optional cache schema must not prevent serving data.
-  const softTtl = Number(dependencies.softTtlMinutes ?? 0);
+  const baseSoftTtl = Number(dependencies.softTtlMinutes ?? 0);
+  const effectiveSoftTtl = budget === 'normal'
+    ? baseSoftTtl
+    : baseSoftTtl > 0 ? 1440 : 60;
   const structPrefix = revision.slice(0, revision.lastIndexOf('|') + 1);
-  const hit = softTtl > 0 && structPrefix
+  const hit = effectiveSoftTtl > 0 && structPrefix
     ? await env.DB.prepare(
         `SELECT body, created_at, revision FROM dependency_cache
          WHERE key=?1 AND (revision=?2 OR (substr(revision, 1, length(?3))=?3 AND created_at >= datetime('now', ?4)))`,
-      ).bind(key, revision, structPrefix, `-${softTtl} minutes`).first<{body: string; created_at: string; revision: string}>().catch(() => null)
+      ).bind(key, revision, structPrefix, `-${effectiveSoftTtl} minutes`).first<{body: string; created_at: string; revision: string}>().catch(() => null)
     : await env.DB.prepare('SELECT body, created_at, revision FROM dependency_cache WHERE key=?1 AND revision=?2').bind(key, revision).first<{body: string; created_at: string; revision: string}>().catch(() => null);
   if (hit) {
-    const policy = hit.revision === revision ? 'dependencies' : 'dependencies-soft';
+    const policy = hit.revision === revision ? 'dependencies' : budget !== 'normal' ? 'dependencies-conserve' : 'dependencies-soft';
     return new Response(hit.body, { headers: { 'content-type': 'application/json', 'x-cache': 'hit', 'x-cache-policy': policy, 'x-cache-created-at': hit.created_at } });
+  }
+  const isHeavyColdMiss = baseSoftTtl > 0
+    || (key.includes('asOf=') && !key.includes('/insights/sessions') && !key.includes('/insights/calendar'));
+  if (budget === 'shed' && isHeavyColdMiss) {
+    // Before returning 503, serve the newest cached snapshot of the same route (e.g. yesterday's asOf or prior revision)
+    // so the app stays 100% readable with zero heavy cold compute (~2 rows read).
+    const qIdx = key.indexOf('?');
+    const prefix = qIdx >= 0 ? key.slice(0, qIdx + 1) : key;
+    const suffix = qIdx >= 0 ? key.slice(qIdx + 1).replace(/(?:^|&)asOf=\d{4}-\d{2}-\d{2}/, '').replace(/^&/, '') : '';
+    const stale = await env.DB.prepare(
+      `SELECT body, created_at FROM dependency_cache
+       WHERE key = (
+         SELECT key FROM dependency_cache
+         WHERE key >= ?1 AND key < ?2 AND (?3 = '' OR instr(key, ?3) > 0)
+         ORDER BY created_at DESC LIMIT 1
+       )`,
+    ).bind(prefix, prefix + '\uffff', suffix).first<{body: string; created_at: string}>().catch(() => null);
+    if (stale) {
+      return new Response(stale.body, {
+        headers: { 'content-type': 'application/json', 'x-cache': 'hit', 'x-cache-policy': 'budget-stale', 'x-cache-created-at': stale.created_at },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        error: 'd1_budget_guard',
+        message: 'Hệ thống đang bảo vệ hạn mức D1 miễn phí trong ngày; thống kê nặng sẽ tự làm mới sau 07:00 sáng.',
+      }),
+      { status: 503, headers: { 'content-type': 'application/json', 'x-cache': 'bypass', 'x-cache-policy': 'budget-shed' } },
+    );
   }
   // Same request DB wrapper is shared by nested memos. Cross-request coalescing uses the raw D1 binding.
   const dbKey = (env.DB as any).__cacheIdentity ?? env.DB;

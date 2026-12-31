@@ -11,7 +11,7 @@ export type SavedViews = Record<string, Partial<ViewPreferences>>;
 const KEY='music-stats:view-preferences:v1';
 const choices:Record<string,readonly string[]>={
   sort:['Giờ nghe','Lượt','Lịch sử','Nghe liên tiếp'], periodSort:['Giờ nghe','Lượt','Lịch sử'],
-  albumSort:['Giờ nghe','Lượt','Lịch sử','Nghe liên tiếp'], songView:['Danh sách','Lịch sử','Nghe liên tiếp'],
+  albumSort:['Giờ nghe','Lượt','Lịch sử','Nghe liên tiếp'], songView:['Danh sách','Yêu thích','Lịch sử','Nghe liên tiếp'],
   scope:['Tháng','Tháng trước','Năm','All time'],releaseMode:['recommend','recent','upcoming','saved','settings'],
   trendMode:['rising','Tháng trước','Tháng','Năm'],
   playlistTrackSort:['streams','default','title','topSong','artist','album','year','lastPlayed','plays','library'],

@@ -6,9 +6,49 @@
 import type { Env } from "./index";
 
 export const LIMITS = { rowsReadPerMonth: 25_000_000_000, rowsWrittenPerMonth: 50_000_000 };
+// Free-tier D1 daily limit is 5M rows read/UTC day (effective 2027-01-02).
+// Conserve at 3.5M (24h soft cache, still 200 OK); shed heavy cold misses at 4.2M (armed from 2026-12-29)
+// so critical sync/write flows never hit Cloudflare's 5M hard cut-off.
+export const D1_BUDGET_CONSERVE = 3_500_000;
+export const D1_BUDGET_SHED = 4_200_000;
+export const D1_WRITE_BUDGET_SHED = 80_000;
+export type BudgetMode = "normal" | "conserve" | "shed";
 const WARN = 0.6, CRITICAL = 0.8;
 
 const utcDay = () => new Date().toISOString().slice(0, 10);
+
+let dailyUsageCache: { day: string; reads: number; writes: number; fetchedAt: number } | null = null;
+const DAILY_READS_TTL_MS = 60_000;
+
+/** Lightweight isolate-cached lookup of today's UTC D1 rows_read & rows_written (at most 1 PK read/minute). */
+export async function currentDailyUsage(db: D1Database): Promise<{ reads: number; writes: number }> {
+  const day = utcDay();
+  const now = Date.now();
+  if (dailyUsageCache && dailyUsageCache.day === day && now - dailyUsageCache.fetchedAt < DAILY_READS_TTL_MS) {
+    return { reads: dailyUsageCache.reads, writes: dailyUsageCache.writes };
+  }
+  const row = await db.prepare("SELECT rows_read, rows_written FROM usage_daily WHERE day = ?1")
+    .bind(day).first<{ rows_read: number; rows_written: number }>().catch(() => null);
+  const reads = Number(row?.rows_read ?? 0);
+  const writes = Number(row?.rows_written ?? 0);
+  dailyUsageCache = { day, reads, writes, fetchedAt: now };
+  return { reads, writes };
+}
+
+export async function currentDailyReads(db: D1Database): Promise<number> {
+  return (await currentDailyUsage(db)).reads;
+}
+
+export function resetDailyUsageCache() {
+  dailyUsageCache = null;
+}
+
+export async function budgetMode(db: D1Database): Promise<BudgetMode> {
+  const { reads, writes } = await currentDailyUsage(db);
+  if (reads >= D1_BUDGET_SHED || writes >= D1_WRITE_BUDGET_SHED) return "shed";
+  if (reads >= D1_BUDGET_CONSERVE) return "conserve";
+  return "normal";
+}
 
 export type UsageCacheState = "hit" | "miss" | "bypass" | "error";
 export interface RequestUsageDetail {
@@ -101,6 +141,11 @@ export async function recordUsage(
   ).bind(utcDay(), attribution.routeKey, attribution.cacheState, read, written,
     attribution.status >= 400 ? 1 : 0, is409, is4xx, is5xx, libraryChanged, fullSyncRequired));
   await db.batch(statements).catch(() => undefined);
+  const day = utcDay();
+  if (dailyUsageCache && dailyUsageCache.day === day) {
+    dailyUsageCache.reads += read;
+    dailyUsageCache.writes += written + 2;
+  }
 }
 
 export async function usage(env: Env) {

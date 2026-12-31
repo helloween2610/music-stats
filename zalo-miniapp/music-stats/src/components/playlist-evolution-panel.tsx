@@ -109,6 +109,7 @@ export function PlaylistEvolutionSheet({
       notify('Không có bài nào còn khả dụng để phát trong phiên bản này.');
       return;
     }
+    const totalSec = replayPlan.playableItems.reduce((sum, it) => sum + Math.max(0, Number(it.duration || 0)), 0);
     await runQueueReplacement(nativePlayerSnapshot().state, () => {
       setBusy(true);
       void playSectionFromHereInNativeApp(
@@ -133,7 +134,7 @@ export function PlaylistEvolutionSheet({
           }
         })
         .finally(() => setBusy(false));
-    });
+    }, { title: activeVersion.nameAtCapture, trackCount: replayPlan.playableItems.length, durationSec: totalSec || undefined });
   };
 
   return createPortal(

@@ -1,4 +1,4 @@
-import {CurrentAffinityView} from '@/components/current-affinity-view';
+import {CurrentAffinityView, AllTimeAffinityPanel} from '@/components/current-affinity-view';
 import {CurrentStreakBadge} from '@/components/current-streak-badge';
 import {currentSongStreakDays} from '@/lib/song-streak';
 import {SongLifecyclePanel} from '@/components/song-lifecycle-panel';
@@ -57,7 +57,7 @@ import { ChartCard, EmptyState, EndOfPage, Flags, Legend, PartRows, SampleChip, 
 import { vnDate, type NowPlayingTrack } from '@/lib/discovery';
 import { addDays, fmtH, fmtPlays, vn } from '@/lib/fmt';
 import { durationLabel, durationTone, elapsedAgeLabel, lastPlayedColor, ratingTone, trackMetadata } from '@/lib/metadata';
-import { songPlayedWithinRecentThreshold, songPlayedWithinWindow } from '@/lib/recent-play';
+import { songArtworkBlurTier, songPlayedWithinRecentThreshold, songPlayedWithinWindow } from '@/lib/recent-play';
 import { ListSectionScope, listDisplayStyle, listMetadataKey, orderSongTemporalMetadata, prepareListMetadata, sortSectionRows, useListDisplayPreference, useSongListVariant, useSongMetadataZones } from '@/lib/list-display';
 import { playlistSettingEventAffects, PLAYLIST_KEYWORDS_EVENT, PLAYLIST_PREFERENCES_EVENT, PLAYLIST_RANK_EXCLUDES_EVENT, PLAYLIST_RANK_HISTORY_EVENT, PLAYLIST_SNAPSHOT_EVENT, PLAYLIST_SNAPSHOT_REFRESH_EVENT, addPlaylistRankExclude, playlistSnapshotRevision, playlistLibraryRevision, buildPlaylistMetaRows, buildPlaylistRankRows, invalidatePlaylistSnapshot, isPebblePlaylistFavorite, isPlaylistFavorite, isPlaylistRankExcluded, isPlaylistSnapshotRefreshPending, loadPlaylistSnapshot, lovedPlaylists, mergePlaylistPlaybackDates, pebblePlaylistNameKey, peekPlaylistSnapshot, playlistTileToneStyle, readPlaylistRankExcludes, readPlaylistPreferences,sharedPlaylistLastPlayed,lovedPlaylistSortTime,migrateLegacyPlaylistFavorites, syncPlaylistRankingSettings, togglePlaylistFavorite, togglePlaylistHidden, togglePlaylistRankExclude, type Playlist, type PlaylistRankRow, type PlaylistSnapshot } from '@/lib/playlists';
 import { loadPlaylistFavoriteIdsInNativeApp, openPlaylistInMusicNativeApp, playPlaylistInNativeApp, publishWidgetTopPlaylistsInNativeApp, setPlaylistFavoriteInNativeApp } from '@/lib/ios-bridge';
@@ -521,15 +521,22 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
     albumArtist:r.albumArtist||r.album_artist,
     persistentId:r.applePid||r.apple_pid||r.persistentId,
   },r.membershipExcludePlaylistId);
-  const isRecentlyPlayedSong=softFocusArtwork&&(artworkRecentWindowMs==null
-    ? songPlayedWithinRecentThreshold(r)
-    : songPlayedWithinWindow(r,artworkRecentWindowMs));
+  const artworkBlurTier=songArtworkBlurTier(r);
+  const isRecentlyPlayedSong=softFocusArtwork && (artworkBlurTier === 'clear' || (artworkRecentWindowMs!=null && songPlayedWithinWindow(r,artworkRecentWindowMs)));
   if(isArchivedSong(r))return null;
   const membershipMetadata=mergePlaylistCountMetadata(r.metadata,includedPlaylistCount);
-  const inlineMembership=albumFileIndicator?playlistCountMetadata(includedPlaylistCount):undefined;
+  const albumRightPlaylistItem=albumFileIndicator?playlistCountMetadata(includedPlaylistCount):undefined;
   const placedMetadata=albumFileIndicator?membershipMetadata.filter((m:Any)=>m.title!=='Playlist chứa bài'):membershipMetadata;
   const sourceMetadata=hideLastPlayed ? placedMetadata.filter((m:Any)=>m.title!=='Lần nghe cuối') : placedMetadata;
   const metadata=(orderSongTemporalMetadata(prepareListMetadata(sourceMetadata,preference)) || []).filter((item:Any)=>!(r.unmatched || r.outsideLibrary || r.gone || r.in_library===0 || r.inLibrary===false) || item.title!=='Thêm vào thư viện');
+  const rowMetadata=metadata.filter((m:Any)=>m.title!=='Lần nghe cuối');
+  const playlistBadgeNode=albumRightPlaylistItem?(
+    <MetadataHelp key="playlistCount" item={albumRightPlaylistItem}>
+      <span data-meta-key="playlistCount" className="song-right-playlist-count num tone-gray" aria-description={`${albumRightPlaylistItem.title}: ${albumRightPlaylistItem.detail||albumRightPlaylistItem.text}`} aria-label={`${albumRightPlaylistItem.title}: ${albumRightPlaylistItem.detail||albumRightPlaylistItem.text}`}>
+        <MetadataValue item={albumRightPlaylistItem}/>
+      </span>
+    </MetadataHelp>
+  ):null;
   const metadataSet=new Set(preference.metadata);
   const inlineArtist=twoLine&&!hideArtist&&(forceTwoLineArtist||metadataSet.has('artist'));
   const showAlbum=!twoLine&&!hideAlbum&&(metadataSet.has('album')||(songVariant==='1'&&metadataSet.has('artist')))&&(r.albumDisplay||r.album);
@@ -548,9 +555,9 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
   const configuredDurationItem=(metadata||[]).find((candidate:Any)=>listMetadataKey(candidate)==='duration');
   const configuredDurationSeconds=Number(r.duration_s||r.durationSeconds)||0;
   const configuredDurationText=configuredDurationItem?.text||(configuredDurationSeconds>0?durationLabel(configuredDurationSeconds):'');
-  const configuredHasLastPlayed=(metadata||[]).some((item:Any)=>listMetadataKey(item)==='lastPlayed'&&item.title!=='Playlist chứa bài');
+  const configuredPlaylistKey=(['row2','row3','row1'] as const).some(z=>configuredZones?.[z].includes('added'))?'added':(['row2','row3','row1'] as const).some(z=>configuredZones?.[z].includes('year'))?'year':'added';
   const configuredMetadataForKey=(key:string)=>(metadata||[]).filter((item:Any)=>{
-    if(item.title==='Playlist chứa bài')return key===(configuredHasLastPlayed?'lastPlayed':'added');
+    if(item.title==='Playlist chứa bài')return !albumFileIndicator && key===configuredPlaylistKey;
     return listMetadataKey(item)===key;
   });
   // On macOS the duration is part of the title readout, even when a custom
@@ -564,7 +571,7 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
   const listIndex=r.listIndex??(showListRank?r.rank:undefined)??((showAlbumTrackPosition||configuredHasIndex)?r.trackNumber:undefined);
   const rankingBadges=<SongRankingBadges rankWeight={r.rankWeight??r.rank_weight} noRating={Boolean(r.noRating??r.no_rating)} stopRating={Boolean(r.stopRating??r.stop_rating??r.stop_rating_at??/stop rating/i.test(String(r.comments||'')))}/>;
   const downloadAvailability=<SongDownloadAvailability isCloudItem={r.isCloudItem}/>;
-  const fileIndicatorZone=albumFileIndicator?(configuredTitleZone&&configuredTitleZone!=='right'?configuredTitleZone:'row1'):(configuredZones?.row3.length||configuredTitleZone==='row2'?'row3':'row2');
+  const fileIndicatorZone=albumFileIndicator?null:(configuredZones?.row3.length||configuredTitleZone==='row2'?'row3':'row2');
   const renderConfiguredZone=(zone:'row1'|'row2'|'row3'|'right')=>{
     if(!configuredZones)return null;
     const keys=configuredZones[zone];
@@ -613,11 +620,18 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
         </SongListeningMetrics>;
         return [songVariant==='4'?<div key="metrics" className="rising-song-metrics">{metrics}</div>:<div key="metrics" className="song-zone-metrics">{metrics}</div>];
       }
-      if(key==='lastPlayed'&&right&&songVariant!=='4')return [<div key="lastPlayed" className="song-zone-external">{right}</div>];
+      if(key==='lastPlayed'){
+        if(zone!=='right')return [];
+        if(right&&songVariant!=='4')return [<div key="lastPlayed" className="song-zone-external">{right}</div>,playlistBadgeNode].filter(Boolean);
+        const lpNodes=configuredMetadataForKey(key).map((item:Any,index:number)=><MetadataHelp key={`${key}-${index}`} item={item}><span data-meta-key={key} style={item.color?{color:item.color}:undefined} className={`song-zone-text num tone-${item.tone||'gray'}`} aria-description={`${item.title}: ${item.detail||item.text}`}><MetadataValue item={item}/></span></MetadataHelp>);
+        return [...lpNodes,playlistBadgeNode].filter(Boolean);
+      }
       return configuredMetadataForKey(key).map((item:Any,index:number)=><MetadataHelp key={`${key}-${index}`} item={item}><span data-meta-key={key} style={item.color?{color:item.color}:undefined} className={`song-zone-text num tone-${item.tone||'gray'}`} aria-description={`${item.title}: ${item.detail||item.text}`}><MetadataValue item={item}/></span></MetadataHelp>);
     });
-    if(zone===fileIndicatorZone){
-      if(inlineMembership)content.push(<MusicMetadata key="playlistCount" items={[inlineMembership]}/>);
+    if(zone==='right'&&playlistBadgeNode&&!keys.includes('lastPlayed')){
+      content.push(playlistBadgeNode);
+    }
+    if(zone===fileIndicatorZone&&!albumFileIndicator){
       content.push(<SongFileIndicator key="fileStatus" track={r}/>);
     }
     return content.length?<div className={`song-config-row song-config-${zone}`}>{content}</div>:null;
@@ -627,27 +641,30 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
   // for ordinary song rows when the server artwork cache has no entry, so a
   // played library song does not fall back to an empty placeholder forever.
 
-  const configuredRightContent=overrideRight?right:renderConfiguredZone('right');
+  const configuredRightContent=overrideRight
+    ?(playlistBadgeNode?<div className="song-right-with-playlist">{right}{playlistBadgeNode}</div>:right)
+    :renderConfiguredZone('right');
   const openRankAttribution=useRankAttribution();
   const configuredRight=configuredZones?<div className="song-configured-right">{queueMetric(configuredRightContent,rightQueueGestureEligible&&(configuredRightQueueGesture||showPlayNext))}</div>:null;
-  const defaultRight=right ?? ((r.gone || r.unmatched || r.in_library===0)
+  const baseDefaultRight=right ?? ((r.gone || r.unmatched || r.in_library===0)
     ? <LastfmTrackMetrics artist={r.artist || ''} title={r.title || ''} trackId={r.tid} outsideLibrary={r.titleTone!=='unreleased'} addToLibrary={r.titleTone!=='unreleased'?{query:{kind:'song',artist:r.artist || '',title:r.title || '',album:r.originalAlbum || r.album,trackId:r.tid},notify:(message)=>{window.dispatchEvent(new CustomEvent('app-toast',{detail:message}));}}:undefined}/>
     : <SongListeningMetrics count={r.metricPlays} hours={r.metricHours} plays={metadataSet.has('plays') ? r.metric || r.v : undefined} listening={metadataSet.has('listening') ? r.listening : undefined} duration={r.duration_s} metadata={metadata} rankWeight={r.rankWeight ?? r.rank_weight} timeFirst={r.timeFirst}>
       {SHOW_SONG_LIST_SPARKLINES && r.spark}
       {SHOW_SONG_LIST_SPARKLINES && r.spark && <small className="song-spark-label">{r.sparkLabel ?? '18 tháng'}</small>}
     </SongListeningMetrics>);
+  const defaultRight=playlistBadgeNode?<div className="song-right-with-playlist">{baseDefaultRight}{playlistBadgeNode}</div>:baseDefaultRight;
   const defaultRightQueueGesture=rightQueueGestureEligible&&(right==null||showPlayNext);
-  return <ShortcutTarget entity={shortcutEntity} tapMenu={!r.openAppleMusicOnTap}><div data-song-variant={songVariant||undefined} className={`row song-row list-display-song${albumFileIndicator?' album-song-row':''}${offlineUnavailable?' is-offline-unavailable':''} ${r.rankTrendClass || ''}${r.rankLookup ? ' rank-lookup-song-row' : ''}${isDislikedSong(r) ? ' song-disliked' : ''}${softFocusArtwork ? ' song-artwork-soft-focus' : ''}${isCurrentNativeSong ? ' is-current-native-song' : ''}${isRecentlyPlayedSong ? ' is-recently-played-song' : ''}`} style={listDisplayStyle(preference)} onClick={r.onTap}>
+  return <ShortcutTarget entity={shortcutEntity} tapMenu={!r.openAppleMusicOnTap}><div data-song-variant={songVariant||undefined} className={`row song-row list-display-song${albumFileIndicator?' album-song-row':''}${offlineUnavailable?' is-offline-unavailable':''} ${r.rankTrendClass || ''}${r.rankLookup ? ' rank-lookup-song-row' : ''}${isDislikedSong(r) ? ' song-disliked' : ''} artwork-blur-${artworkBlurTier}${softFocusArtwork ? ' song-artwork-soft-focus' : ''}${isCurrentNativeSong ? ' is-current-native-song' : ''}${isRecentlyPlayedSong ? ' is-recently-played-song' : ''}`} style={listDisplayStyle(preference)} onClick={r.onTap}>
     <div className="song-artwork"><NativeArtworkThumb ini={r.ini || r.title?.slice(0,2) || '♫'} img={fixedAlbumCover(r.albumArtist || r.album_artist || r.artist,r.album) || r.img} nativeId={nativeArtworkId} size={46} /><ArtworkRank rank={r.allTimeRank} change={r.allTimeChange} comparison={r.allTimeComparison} /></div>
     <div className={`song-copy${twoLine?' song-copy-two-line':''}`}>
       {configuredZones?<>{renderConfiguredZone('row1')}{renderConfiguredZone('row2')}{renderConfiguredZone('row3')}</>:<>
       {!twoLine&&!hideArtist && metadataSet.has('artist') && <MetadataHelp item={{title:'Màu nghệ sĩ',text:r.artist}}><div className={`song-artist-line sub13 ell tone-${r.artistTone || 'gray'}`}>{showListRank && Number.isInteger(r.rank) && r.rank > 0 && <span className="song-list-number num">{r.rank}.</span>}<span className="ell">{r.artist}</span></div></MetadataHelp>}
-      <SongTitle trackId={String(r.tid || r.id || r.track_id || '') || undefined} rankWeight={r.rankWeight ?? r.rank_weight} currentStreakDays={showCurrentStreakBadge?r.currentStreakDays:0} title={r.title} tone={songTitleTone(r)} items={metadataSet.has('duration') ? metadata : metadata?.filter((m:Any)=>m.title!=='Độ dài bài hát')} trackNumber={showAlbumTrackPosition ? undefined : r.trackNumber} availability={metadataSet.has('duration')?downloadAvailability:undefined} beforeIcons={metadataSet.has('rankingStatus')?rankingBadges:undefined} after={albumFileIndicator?<>{inlineMembership&&<MusicMetadata items={[inlineMembership]}/>}<SongFileIndicator track={r}/></>:undefined}/>
+      <SongTitle trackId={String(r.tid || r.id || r.track_id || '') || undefined} rankWeight={r.rankWeight ?? r.rank_weight} currentStreakDays={showCurrentStreakBadge?r.currentStreakDays:0} title={r.title} tone={songTitleTone(r)} items={metadataSet.has('duration') ? metadata : metadata?.filter((m:Any)=>m.title!=='Độ dài bài hát')} trackNumber={showAlbumTrackPosition ? undefined : r.trackNumber} availability={metadataSet.has('duration')?downloadAvailability:undefined} beforeIcons={metadataSet.has('rankingStatus')?rankingBadges:undefined}/>
       {(showSecondary||!hideMetadata||!albumFileIndicator) && <div className="song-album-line">
         {showAlbumTrackPosition && Number(r.trackNumber)>0 && Number(r.albumTrackCount)>0 && <span className="song-album-track-position num" aria-description="Vị trí bài trong album">{r.trackNumber}/{r.albumTrackCount}</span>}
         {inlineArtist && <MetadataHelp item={{title:'Màu nghệ sĩ',text:r.artist}}><div className={`song-album song-inline-artist ell tone-${r.artistTone || 'gray'}`} aria-description={r.artist}>{showListRank && Number.isInteger(r.rank) && r.rank > 0 && <span className="song-list-number num">{r.rank}. </span>}{r.artist}</div></MetadataHelp>}
         {showAlbum && <div className={`song-album ell tone-${r.albumDisplayTone || r.albumTone || 'gray'}`} aria-description={r.albumDisplay || r.album}>{r.albumDisplay || r.album}</div>}
-        {!hideMetadata && <MusicMetadata items={metadata}/>}
+        {!hideMetadata && <MusicMetadata items={rowMetadata}/>}
         {!albumFileIndicator&&<SongFileIndicator track={r}/>}
         {r.unmatched && !r.metadata?.some((m:Any)=>m.title==='Năm phát hành') && <RecentAlbumYear artist={r.artist} title={r.title} album={r.album} />}
       </div>}
@@ -693,14 +710,110 @@ export function Top100Screen({ vm, c }: P) {
   const limit=WEB_SONG_ALL_TIME_LIMIT;
   const orderKey=vm.top100Rows.slice(0,limit).map((row:Any)=>row.tid||row.track_id||row.id||row.title).join('\u001f');
   const {containerRef,capture}=useSortReorderAnimation(orderKey);
+  const [affinityHelpOpen, setAffinityHelpOpen] = useState(false);
+  const [rankChangesOpen, setRankChangesOpen] = useState(false);
+  const showRankChangesBar = !vm.songIsHistory && !vm.songIsStreak && !vm.songIsAffinity && (!c.p.filter || c.p.filter === 'Tất cả');
+  const rankChangedRows = useMemo(() => {
+    if (!showRankChangesBar) return [];
+    return vm.top100Rows
+      .slice(0, 100)
+      .filter((r: Any) => {
+        const cur = r.monthRankCurrent ?? r.rank;
+        const prev = r.monthRankPrevious !== undefined ? r.monthRankPrevious : r.prevPeriodRank;
+        return Number.isInteger(cur) && cur > 0 && (prev == null || prev > cur);
+      });
+  }, [vm.top100Rows, showRankChangesBar]);
   return (
     <>
       <SampleChip show={vm.sampleChip} text={vm.chipText} />
       <RankingControls capture={capture}>
         <div className="ranking-tabs top-song-tabs"><SegTabs items={vm.songViewTabs} /></div>
-        {!vm.songIsHistory && !vm.songIsStreak && <ReorderMonthTabs items={vm.songRankMonthChips || []} capture={capture}/>}
+        {!vm.songIsHistory && !vm.songIsStreak && (
+          vm.songIsAffinity ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingRight: 'var(--screen-gutter)' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <ReorderMonthTabs items={vm.songRankMonthChips || []} capture={capture}/>
+              </div>
+              <button
+                type="button"
+                className="lifecycle-radar-help-btn is-inline"
+                aria-label="Cách tính điểm Yêu thích All-time"
+                title="Cách tính điểm Yêu thích All-time"
+                onClick={() => setAffinityHelpOpen(true)}
+              >
+                ?
+              </button>
+            </div>
+          ) : (
+            <ReorderMonthTabs items={vm.songRankMonthChips || []} capture={capture}/>
+          )
+        )}
       </RankingControls>
-      {vm.songIsHistory ? <RankHistoryPanel vm={vm} /> : <>
+      {vm.songIsAffinity ? (
+        <ListSectionScope sectionKey="rankings.top100" songVariant="4">
+          <AllTimeAffinityPanel
+            vm={vm}
+            c={c}
+            asOf={c.p.songRankAsOf || undefined}
+            helpOpen={affinityHelpOpen}
+            onCloseHelp={() => setAffinityHelpOpen(false)}
+          />
+        </ListSectionScope>
+      ) : vm.songIsHistory ? <RankHistoryPanel vm={vm} /> : <>
+      {showRankChangesBar && vm.top100Rows.length > 0 && (
+        <div className="lifecycle-changes-box" style={{ margin: '4px var(--screen-gutter) 0' }}>
+          <button
+            type="button"
+            className="lifecycle-changes-toggle"
+            aria-expanded={rankChangesOpen}
+            onClick={() => setRankChangesOpen(v => !v)}
+          >
+            <span>Tăng hạng Top 100</span>
+            <span className="lifecycle-changes-badge num">{rankChangedRows.length}</span>
+            <span className="lifecycle-changes-chev" aria-hidden="true">{rankChangesOpen ? '▾' : '▸'}</span>
+          </button>
+          {rankChangesOpen && (
+            <div className="lifecycle-changes-list">
+              {rankChangedRows.length === 0 ? (
+                <div className="lifecycle-change-row t3" style={{ fontSize: 11.5 }}>
+                  Chưa có bài tăng hạng trong tháng này.
+                </div>
+              ) : rankChangedRows.map((r: Any, idx: number) => {
+                const prev = r.monthRankPrevious !== undefined ? r.monthRankPrevious : r.prevPeriodRank;
+                const cur = r.monthRankCurrent ?? r.rank;
+                const isNew = prev == null || prev > 100;
+                const delta = prev != null ? prev - cur : 0;
+                return (
+                  <div key={r.tid || idx} className="lifecycle-change-row">
+                    <button
+                      type="button"
+                      className="lifecycle-change-song"
+                      onClick={r.onTap}
+                    >
+                      <strong className="ellipsis">{r.title}</strong>
+                      <span className="t3 ellipsis">{r.artist}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="lifecycle-change-trans num"
+                      onClick={r.onTap}
+                    >
+                      <span className="t3">{prev != null ? `#${prev}` : 'Mới'}</span>
+                      <span className="t3">→</span>
+                      <span style={{ color: '#8ee0a8', fontWeight: 600 }}>#{cur}</span>
+                      {!isNew && delta > 0 && (
+                        <span style={{ color: '#8ee0a8', fontSize: 10 }}>
+                          (+{delta})
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
       {vm.songFilterNote && <div className="note">{vm.songFilterNote}</div>}
       {!vm.songIsStreak && <RankFocus c={c} rows={vm.top100Rows} kind="song" />}
       {vm.songIsStreak && !vm.top100Rows.length && <EmptyState title="Chưa có lịch sử nghe theo ngày" note=""/>}
@@ -1484,10 +1597,10 @@ ${r.explanation}`} aria-label={`${r.name}${r.allTimeRank?`. Hạng All time ${r.
     {generatedCover&&motionCover&&playlistMotionAsset(playlist||{id:playlistId,name:r.name})&&<PlaylistMotionCover playlist={playlist||{id:playlistId,name:r.name}} playWhenVisible={autoplayMotionCover}/>}
     {topLeftBadge&&<span className="playlist-overlap-badge is-static num" aria-hidden="true"><span className="playlist-overlap-ratio"><span className="playlist-overlap-pct">{topLeftBadge.matched}</span><span className="playlist-overlap-denom">/{topLeftBadge.denom}</span></span>{topLeftBadge.playlistPct&&<span className="playlist-overlap-sub-pct">{topLeftBadge.playlistPct}</span>}</span>}
     {r.allTimeRank&&<PlaylistRankBadge rank={{...r,rank:r.allTimeRank}}/>}
-    <span className="playlist-tile-name collection-title-with-shuffle">{<PlaylistName playlistId={r.id} name={r.name} average={r.avg} showModeMarks={!generatedCover} style={coverTitleColors?{color:coverTitleColor(coverTone)}:undefined}/>}</span>
+    <span className="playlist-tile-name collection-title-with-shuffle">{<PlaylistName playlistId={r.id} name={r.name} average={r.avg} showModeMarks={false} style={coverTitleColors?{color:coverTitleColor(coverTone)}:undefined}/>}</span>
     <div className="playlist-rank-meta">
-      {r.loved ? <MusicMetadata items={lovedMetadata} afterTrackCount={generatedCover?<PlaylistModeMarks playlistId={r.id} name={r.name} className="metadata-mode-marks"/>:undefined}/> : generatedCover ? <MusicMetadata items={generatedCoverMetadata} afterTrackCount={<PlaylistModeMarks playlistId={r.id} name={r.name} className="metadata-mode-marks"/>}/> : <>
-        <MusicMetadata items={displayMetadata?.slice(0,3)}/>
+      {r.loved ? <MusicMetadata items={lovedMetadata} afterTrackCount={<PlaylistModeMarks playlistId={r.id} name={r.name} className="metadata-mode-marks"/>}/> : generatedCover ? <MusicMetadata items={generatedCoverMetadata} afterTrackCount={<PlaylistModeMarks playlistId={r.id} name={r.name} className="metadata-mode-marks"/>}/> : <>
+        <MusicMetadata items={displayMetadata?.slice(0,3)} afterTrackCount={<PlaylistModeMarks playlistId={r.id} name={r.name} className="metadata-mode-marks"/>}/>
         <MusicMetadata items={displayMetadata?.slice(3)}/>
       </>}
     </div>

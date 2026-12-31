@@ -23,6 +23,7 @@ interface LifecycleSongRow {
   persistentId?: string;
   durationSeconds: number;
   state: SongLifecycleState;
+  prevState?: SongLifecycleState | null;
   label: string;
   n: number;
   p: number;
@@ -124,7 +125,7 @@ const LIFECYCLE_LEGEND_ITEMS: Array<{
   { key: 'discovery', state: 'discovery', label: 'Khám phá', color: SONG_LIFECYCLE_META.discovery.color, desc: 'Bài mới hoàn toàn (chưa có nền cũ), nghe lần đầu trong 14 ngày gần đây với tối thiểu 3 lượt trên 2 ngày khác nhau (từ ngày thứ 11 nếu đạt mức Mê mẩn sẽ chuyển sớm).' },
   { key: 'growing', state: 'growing', label: 'Tăng trưởng', color: SONG_LIFECYCLE_META.growing.color, desc: 'Lượt nghe 30 ngày tăng mạnh so với 30 ngày liền trước (≥1.5×).' },
   { key: 'peak', state: 'peak', label: 'Đỉnh cao', color: SONG_LIFECYCLE_META.peak.color, desc: 'Lượt nghe 30 ngày đạt cực đại lịch sử của bài (≥15 lượt trên ≥7 ngày khác nhau và cao hơn 30 ngày liền trước).' },
-  { key: 'obsession', state: 'obsession', label: 'Mê mẩn', color: SONG_LIFECYCLE_META.obsession.color, desc: 'Nghe dồn cực mạnh trong 15 ngày gần nhất (≥15 lượt trên ≥7 ngày khác nhau).' },
+  { key: 'obsession', state: 'obsession', label: 'Mê mẩn', color: SONG_LIFECYCLE_META.obsession.color, desc: 'Nghe dồn cực mạnh trong 15 ngày gần nhất (≥15 lượt trên ≥7 ngày khác nhau và có nghe hôm nay hoặc hôm qua).' },
   { key: 'cooling', state: 'cooling', label: 'Hạ nhiệt', color: SONG_LIFECYCLE_META.cooling.color, desc: 'Lượt nghe giảm dần hoặc tạm lắng dưới 90 ngày.' },
   { key: 'stable', state: 'stable', label: 'Ổn định', color: SONG_LIFECYCLE_META.stable.color, desc: 'Nhịp nghe duy trì đều đặn quanh mức trung bình.' },
   { key: 'evergreen', state: 'evergreen', label: 'Bền vững', color: SONG_LIFECYCLE_META.evergreen.color, desc: 'Sống bền qua nhiều giai đoạn dài hạn, vẫn duy trì nghe đều không bị ngủ đông.' },
@@ -427,6 +428,8 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
     unclassified: 0,
   });
   const [visibleLimit, setVisibleLimit] = useState(30);
+  const [explainItem, setExplainItem] = useState<LifecycleSongRow | null>(null);
+  const [changesOpen, setChangesOpen] = useState(false);
 
   const library = useMemo(() => {
     if (vm?.nowPlayingLibrary?.length) return vm.nowPlayingLibrary;
@@ -449,7 +452,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
     setError(null);
     setUsedCache(false);
 
-    const apiPath = `/insights/lifecycle?kind=song&asOf=${encodeURIComponent(today)}&v=5`;
+    const apiPath = `/insights/lifecycle?kind=song&asOf=${encodeURIComponent(today)}&v=6`;
     const load = async () => {
       try {
         const res = await getFresh(apiPath);
@@ -588,6 +591,131 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
   const shown = filtered.slice(0, visibleLimit);
   const shownSpecial = filteredSpecial.slice(0, visibleLimit);
 
+  const stateChanges = useMemo(() => {
+    const changed = items.filter(
+      it => it.prevState && it.prevState !== it.state && (it.state !== 'unclassified' || it.prevState !== 'unclassified'),
+    );
+    return changed.sort((a, b) => {
+      const aOrder = Math.min(
+        SONG_LIFECYCLE_META[a.state]?.order ?? 9,
+        SONG_LIFECYCLE_META[a.prevState as SongLifecycleState]?.order ?? 9,
+      );
+      const bOrder = Math.min(
+        SONG_LIFECYCLE_META[b.state]?.order ?? 9,
+        SONG_LIFECYCLE_META[b.prevState as SongLifecycleState]?.order ?? 9,
+      );
+      return aOrder - bOrder || (b.eff30d ?? b.n) - (a.eff30d ?? a.n);
+    });
+  }, [items]);
+
+  const leftSelectedStates = useMemo(() => {
+    if (!activeFilters.length) return [];
+    const selectedStates = new Set(activeFilters.filter(f => f !== 'Seasonal'));
+    if (!selectedStates.size) return [];
+    return stateChanges.filter(
+      it => it.prevState && selectedStates.has(it.prevState) && !selectedStates.has(it.state),
+    );
+  }, [activeFilters, stateChanges]);
+
+  const explainModal = explainItem && typeof document !== 'undefined' && createPortal(
+    <div
+      className="affinity-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Giải thích vòng đời ${explainItem.title}`}
+      onClick={() => setExplainItem(null)}
+    >
+      <div className="affinity-modal-card" onClick={e => e.stopPropagation()}>
+        <div className="affinity-modal-head">
+          <div className="affinity-modal-title">
+            <strong>{explainItem.title}</strong>
+            <span className="t3">{explainItem.artist}</span>
+          </div>
+          <button
+            type="button"
+            className="affinity-modal-close"
+            aria-label="Đóng"
+            onClick={() => setExplainItem(null)}
+          >
+            ✕
+          </button>
+        </div>
+
+        {(() => {
+          const stMeta = SONG_LIFECYCLE_META[explainItem.state];
+          const prevMeta = explainItem.prevState && explainItem.prevState !== explainItem.state
+            ? SONG_LIFECYCLE_META[explainItem.prevState]
+            : null;
+          const eff30 = explainItem.eff30d ?? explainItem.n;
+          const effPrev30 = explainItem.effPrev30d ?? explainItem.p;
+          const effDelta = Math.round((eff30 - effPrev30) * 10) / 10;
+          return (
+            <>
+              <div className="affinity-modal-hero num">
+                <div className="affinity-modal-score-box" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <span
+                    className="lifecycle-explain-pill"
+                    style={{ color: stMeta.color, borderColor: `${stMeta.color}55` }}
+                  >
+                    <LifecycleStateIcon state={explainItem.state} size={13} />
+                    <strong>{stMeta.label}</strong>
+                  </span>
+                  {prevMeta && (
+                    <span className="t3" style={{ fontSize: 11.5 }}>
+                      Hôm qua: <span style={{ color: prevMeta.color, fontWeight: 600 }}>{prevMeta.shortLabel}</span> → {stMeta.shortLabel}
+                    </span>
+                  )}
+                </div>
+                <div className="affinity-modal-facts t3">
+                  <span>Lần đầu: <b>{explainItem.firstPlayDate}</b></span>
+                  <span>· Lần cuối: <b>{explainItem.g === 0 ? 'Hôm nay' : `${explainItem.g} ngày trước`}</b></span>
+                </div>
+              </div>
+
+              <div className="affinity-comp-list">
+                <div className="affinity-comp-row">
+                  <div className="affinity-comp-head">
+                    <strong>30 ngày gần nhất (W30)</strong>
+                    <span className="num affinity-comp-val">
+                      <b>{fmtEff(eff30)}x</b>
+                      <span className={'affinity-comp-delta ' + (effDelta > 0 ? 'is-up' : effDelta < 0 ? 'is-down' : '')}>
+                        {effDelta > 0 ? `+${fmtEff(effDelta)}` : effDelta < 0 ? `−${fmtEff(Math.abs(effDelta))}` : '0'}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="affinity-comp-detail t3">
+                    Thực nghe: {vn(explainItem.n)} lượt trên {vn(explainItem.a)} ngày · 30 ngày trước (P30): {fmtEff(effPrev30)}x ({vn(explainItem.p)} lượt thực)
+                  </div>
+                </div>
+
+                <div className="affinity-comp-row">
+                  <div className="affinity-comp-head">
+                    <strong>15 ngày (W15) · 7 ngày · Tháng này</strong>
+                    <span className="num affinity-comp-val">
+                      <b>{fmtEff(explainItem.eff15d ?? explainItem.plays15d ?? 0)}x</b>
+                      <span className="t3"> · {fmtEff(explainItem.eff7d ?? explainItem.plays7d ?? 0)}x · {fmtEff(explainItem.effMonth ?? explainItem.playsMonth ?? 0)}x</span>
+                    </span>
+                  </div>
+                  <div className="affinity-comp-detail t3">
+                    Thực nghe: {vn(explainItem.plays15d ?? 0)} lượt (15d) · {vn(explainItem.plays7d ?? 0)} lượt (7d) · {vn(explainItem.playsMonth ?? 0)} lượt (tháng này)
+                  </div>
+                </div>
+
+                <div className="affinity-comp-row">
+                  <div className="affinity-comp-head">
+                    <strong>Lý do xếp trạng thái</strong>
+                  </div>
+                  <div className="affinity-comp-detail t3">{explainItem.reason}</div>
+                </div>
+              </div>
+            </>
+          );
+        })()}
+      </div>
+    </div>,
+    document.body,
+  );
+
   return (
     <section className="lifecycle-panel" aria-label="Vòng đời bài hát">
       <div className="lifecycle-filter-bar">
@@ -632,6 +760,50 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
         </div>
       )}
 
+      {!loading && !error && stateChanges.length > 0 && (
+        <div className="lifecycle-changes-box">
+          <button
+            type="button"
+            className="lifecycle-changes-toggle"
+            aria-expanded={changesOpen}
+            onClick={() => setChangesOpen(v => !v)}
+          >
+            <span>Đổi trạng thái hôm nay</span>
+            <span className="lifecycle-changes-badge num">{stateChanges.length}</span>
+            <span className="lifecycle-changes-chev" aria-hidden="true">{changesOpen ? '▾' : '▸'}</span>
+          </button>
+          {changesOpen && (
+            <div className="lifecycle-changes-list">
+              {stateChanges.map(it => {
+                const prevM = SONG_LIFECYCLE_META[it.prevState as SongLifecycleState];
+                const curM = SONG_LIFECYCLE_META[it.state];
+                return (
+                  <div key={it.trackId} className="lifecycle-change-row">
+                    <button
+                      type="button"
+                      className="lifecycle-change-song"
+                      onClick={() => c.go('song', it.trackId)}
+                    >
+                      <strong className="ellipsis">{it.title}</strong>
+                      <span className="t3 ellipsis">{it.artist}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="lifecycle-change-trans"
+                      onClick={() => setExplainItem(it)}
+                      title="Xem chi tiết vòng đời"
+                    >
+                      <span style={{ color: prevM.color }}>{prevM.shortLabel}</span>
+                      <span className="t3">→</span>
+                      <span style={{ color: curM.color }}>{curM.shortLabel}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
       {!loading && !error && (
         <div className="lifecycle-radar-wrap">
           <ActiveLifecycleRadar
@@ -646,7 +818,41 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
           />
         </div>
       )}
+      {!loading && !error && !changesOpen && leftSelectedStates.length > 0 && (
+        <div className="lifecycle-left-notice">
+          <div className="lifecycle-left-head t3">Vừa rời nhóm hôm nay ({leftSelectedStates.length})</div>
+          <div className="lifecycle-left-list">
+            {leftSelectedStates.map(it => {
+              const prevM = SONG_LIFECYCLE_META[it.prevState!];
+              const curM = SONG_LIFECYCLE_META[it.state];
+              return (
+                <div key={it.trackId} className="lifecycle-left-row">
+                  <button
+                    type="button"
+                    className="lifecycle-change-song"
+                    onClick={() => c.go('song', it.trackId)}
+                  >
+                    <strong className="ellipsis">{it.title}</strong>
+                    <span className="t3 ellipsis">{it.artist}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="lifecycle-change-trans"
+                    onClick={() => setExplainItem(it)}
+                    title="Xem chi tiết vòng đời"
+                  >
+                    <span style={{ color: prevM.color }}>{prevM.shortLabel}</span>
+                    <span className="t3">→</span>
+                    <span style={{ color: curM.color }}>{curM.shortLabel}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {legendOpen && <LifecycleIconLegendModal onClose={() => setLegendOpen(false)} />}
+      {explainModal}
 
       {isOnlySpecialFilter ? (
         shownSpecial.length === 0 ? (
@@ -706,7 +912,22 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
                     twoLine
                     overrideRight
                     right={
-                      <div className="lifecycle-right num">
+                      <button
+                        type="button"
+                        className="lifecycle-right lifecycle-score-trigger num"
+                        data-shortcut-action="1"
+                        disabled={!lc}
+                        aria-label={`Giải thích vòng đời ${row.title}`}
+                        title={lc?.reason || 'Chạm để xem chi tiết vòng đời'}
+                        onPointerDown={e => e.stopPropagation()}
+                        onTouchStart={e => e.stopPropagation()}
+                        onMouseDown={e => e.stopPropagation()}
+                        onClick={e => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (lc) setExplainItem(lc);
+                        }}
+                      >
                         <span className="lifecycle-wp">
                           {fmtEff(entry.displayPlays)}x
                         </span>
@@ -715,7 +936,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
                             {spDelta > 0 ? `+${fmtEff(spDelta)}` : spDelta < 0 ? `−${fmtEff(Math.abs(spDelta))}` : '0'}
                           </span>
                         )}
-                      </div>
+                      </button>
                     }
                   />
                 );
@@ -798,7 +1019,21 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
                   twoLine
                   overrideRight
                   right={
-                    <div className="lifecycle-right num" title={it.reason}>
+                    <button
+                      type="button"
+                      className="lifecycle-right lifecycle-score-trigger num"
+                      data-shortcut-action="1"
+                      aria-label={`Giải thích vòng đời ${row.title}`}
+                      title={it.reason}
+                      onPointerDown={e => e.stopPropagation()}
+                      onTouchStart={e => e.stopPropagation()}
+                      onMouseDown={e => e.stopPropagation()}
+                      onClick={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setExplainItem(it);
+                      }}
+                    >
                       <span className="lifecycle-wp">
                         {datePreset === '7d' || datePreset === '15d' || datePreset === 'month'
                           ? `${fmtEff(playsForPreset(it, datePreset))}x`
@@ -811,7 +1046,7 @@ export function SongLifecyclePanel({ vm, c }: { vm: VM; c: Ctx }) {
                           {delta > 0 ? `+${fmtEff(delta)}` : delta < 0 ? `−${fmtEff(Math.abs(delta))}` : '0'}
                         </span>
                       )}
-                    </div>
+                    </button>
                   }
                 />
               );

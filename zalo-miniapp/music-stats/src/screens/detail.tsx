@@ -1229,22 +1229,24 @@ function ShuffleStrategySettings() {
         </div>
         <div className={"toggle" + (prefs.groupByGrouping ? " on" : "")} />
       </div>
-      <div style={{ marginTop: 12, paddingTop: 12, borderTop: "0.5px solid var(--line)" }}>
+      <div style={{ marginTop: 12, paddingTop: 12, borderTop: "0.5px solid var(--line)", opacity: prefs.strategy === 'smart' ? 1 : 0.55 }}>
         <div className="title15" style={{ fontSize: 14 }}>Dẫn nhịp năng lượng (NAS Waveform)</div>
         <div className="shuffle-strategy-setting" role="group" aria-label="Dẫn nhịp năng lượng" style={{ marginTop: 8 }}>
-          <button type="button" aria-pressed={prefs.energyArc === 'off'} onClick={() => updateShufflePreferences({ energyArc: 'off' })}>Tắt</button>
-          <button type="button" aria-pressed={prefs.energyArc === 'arc'} onClick={() => updateShufflePreferences({ energyArc: 'arc' })}>Vòng cung</button>
-          <button type="button" aria-pressed={prefs.energyArc === 'buildUp'} onClick={() => updateShufflePreferences({ energyArc: 'buildUp' })}>Tăng dần</button>
-          <button type="button" aria-pressed={prefs.energyArc === 'windDown'} onClick={() => updateShufflePreferences({ energyArc: 'windDown' })}>Êm dần</button>
+          <button type="button" disabled={prefs.strategy !== 'smart'} aria-pressed={prefs.strategy === 'smart' && prefs.energyArc === 'off'} onClick={() => updateShufflePreferences({ energyArc: 'off' })}>Tắt</button>
+          <button type="button" disabled={prefs.strategy !== 'smart'} aria-pressed={prefs.strategy === 'smart' && prefs.energyArc === 'arc'} onClick={() => updateShufflePreferences({ energyArc: 'arc' })}>Vòng cung</button>
+          <button type="button" disabled={prefs.strategy !== 'smart'} aria-pressed={prefs.strategy === 'smart' && prefs.energyArc === 'buildUp'} onClick={() => updateShufflePreferences({ energyArc: 'buildUp' })}>Tăng dần</button>
+          <button type="button" disabled={prefs.strategy !== 'smart'} aria-pressed={prefs.strategy === 'smart' && prefs.energyArc === 'windDown'} onClick={() => updateShufflePreferences({ energyArc: 'windDown' })}>Êm dần</button>
         </div>
         <div className="sub13" style={{ marginTop: 6 }}>
-          {prefs.energyArc === 'arc'
-            ? 'Sắp xếp hàng chờ Shuffle theo sóng năng lượng từ NAS: Khởi động → Cao trào → Hạ nhiệt.'
-            : prefs.energyArc === 'buildUp'
-              ? 'Sắp xếp từ êm đến mạnh dần theo RMS từ NAS (tăng nhiệt dần suốt phiên nghe).'
-              : prefs.energyArc === 'windDown'
-                ? 'Sắp xếp từ mạnh xuống êm dần theo RMS từ NAS (hợp nghe tối, Sleep/Read).'
-                : 'Không sắp xếp lại theo năng lượng sóng âm.'}
+          {prefs.strategy !== 'smart'
+            ? 'Chỉ áp dụng cho Smart Shuffle — Classic luôn xáo trộn ngẫu nhiên hoàn toàn.'
+            : prefs.energyArc === 'arc'
+              ? 'Sắp xếp hàng chờ Smart Shuffle theo sóng năng lượng từ NAS: Khởi động → Cao trào → Hạ nhiệt.'
+              : prefs.energyArc === 'buildUp'
+                ? 'Sắp xếp từ êm đến mạnh dần theo RMS từ NAS (tăng nhiệt dần suốt phiên nghe).'
+                : prefs.energyArc === 'windDown'
+                  ? 'Sắp xếp từ mạnh xuống êm dần theo RMS từ NAS (hợp nghe tối, Sleep/Read).'
+                  : 'Không sắp xếp lại theo năng lượng sóng âm.'}
         </div>
       </div>
     </div>
@@ -1468,11 +1470,10 @@ export function SongScreen({ vm, c }: P) {
               }}
             >
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
-                <path d="M9 7h6M9 11h4" />
+                <path d="M12 20.2s-6.8-4.3-8.6-8.2C2.1 9.1 3.8 5.8 7 5.8c1.9 0 3.4 1 5 2.7 1.6-1.7 3.1-2.7 5-2.7 3.2 0 4.9 3.3 3.6 6.2-.5 1.1-1.3 2.2-2.2 3.2" />
+                <path d="M17 15v6M14 18h6" />
               </svg>
             </button>
-            <EmotionalTagHeroButton trackId={String(s.tid)} title={s.title} artist={s.artist} />
           </div>
         )}
         {memoryOpen && s.tid && (
