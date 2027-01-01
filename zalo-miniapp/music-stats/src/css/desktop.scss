@@ -677,7 +677,7 @@ body.browser-desktop.mac-ipad-desktop {
   }
   // Cover grids fill the content pane and meet the bottom of its header.
   .mac-ipad-content .sc.zaui-page.screen-lovedPlaylists,
-  .mac-ipad-content .sc.zaui-page.screen-topPlaylists {
+  .mac-ipad-content .sc.zaui-page.screen-topPlaylistsAllTime {
     padding-top:40px;
     padding-inline:0;
   }
@@ -884,11 +884,12 @@ body.browser-desktop.mac-ipad-desktop {
   .mac-ipad-content .playlist-rule-group > .playlist-grid {
     grid-template-columns:repeat(3,minmax(0,1fr));
   }
-  .mac-ipad-content .screen-topPlaylists .overview-playlist-grid {
+  .mac-ipad-content .screen-topPlaylistsAllTime .overview-playlist-grid,
+  .mac-ipad-content .affinity-playlist-wrap .overview-playlist-grid {
     grid-template-columns:repeat(6,minmax(0,1fr));
     margin-inline:0;
   }
-  .mac-ipad-content .screen-topPlaylists {
+  .mac-ipad-content .screen-topPlaylistsAllTime {
     margin-inline:calc(-1 * var(--mac-content-gutter));
   }
   .mac-ipad-content .screen-today .today-custom-section {

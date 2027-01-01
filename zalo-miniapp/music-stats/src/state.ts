@@ -7,7 +7,7 @@ import type { PageParents } from "@/lib/navigation";
 
 export type Screen =
   | "recent" | "reconciliation" | "dayReplay" | "insights" | "memories" | "periodTop" | "today" | "bestAlbums" | "lovedPlaylists" | "top100" | "artistsAll" | "trend" | "overview"
-  | "playlists" | "playlist" | "topPlaylists" | "releases" | "settings" | "library" | "unmatched" | "rules" | "rising" | "song" | "artist" | "artistSongs" | "album"
+  | "playlists" | "playlist" | "topPlaylistsAllTime" | "topGenres" | "genreArtists" | "releases" | "settings" | "library" | "unmatched" | "rules" | "rising" | "song" | "artist" | "artistSongs" | "album"
   | "notifications" | "search" | "releaseYears" | "trendMonth" | "trendYear" | "savedReleases" | "overviewLastMonth" | "overviewThisMonth" | "overviewThisYear" | "overviewAllTime"
   | "player" | "widgetPreview";
 
@@ -22,7 +22,7 @@ export const TAB_LABELS = ["Hôm nay", "Diễn biến", "All time", "Sắp ra m�
 export const tabOf = (s: Screen) => TABS.indexOf(s);
 export const TAB_ICONS = ["zi-calendar", "zi-poll", "zi-more-grid", "zi-gallery", "zi-favorite-list", "zi-setting"] as const;
 export const TITLE: Record<Screen, string> = {
-  album: "Album", recent: "Vừa nghe", reconciliation: "Đối soát lượt nghe", dayReplay: "Today · Phát lại ngày", insights: "Insights", memories: "Memories", playlists: "Danh sách playlist", playlist: "Playlist", topPlaylists: "Top Playlists", search: "Tìm kiếm",
+  album: "Album", recent: "Vừa nghe", reconciliation: "Đối soát lượt nghe", dayReplay: "Today · Phát lại ngày", insights: "Insights", memories: "Memories", playlists: "Danh sách playlist", playlist: "Playlist", topPlaylistsAllTime: "Top Playlist", topGenres: "Top 12 Genre", genreArtists: "Nghệ sĩ theo thể loại", search: "Tìm kiếm",
   periodTop: "Top theo kỳ", today: "Hôm nay", bestAlbums: "Best album", lovedPlaylists: "Loved playlist", top100: "Top 100 All time", artistsAll: "Nghệ sĩ All time",
   trend: "Diễn biến", trendMonth: "Tháng", trendYear: "Năm", overview: "All time", releases: "Sắp ra mắt", savedReleases: "Khám phá", settings: "Cài đặt", library: "Cài đặt", unmatched: "Bài chưa khớp", rules: "Quy tắc thay thế", rising: "Bài đang lên hạng", song: "Bài hát", artist: "Nghệ sĩ", artistSongs: "Bài hát của nghệ sĩ",
   notifications: "Thông báo", releaseYears: "Năm phát hành",
@@ -55,7 +55,9 @@ export const pathOf = (screen: Screen, id?: string | null) => {
     case "savedReleases": return "/saved-releases";
     case "playlists": return id ? "/playlists/" + encodeURIComponent(id) : "/playlists";
     case "playlist": return "/playlist/" + encodeURIComponent(id || "");
-    case "topPlaylists": return "/top-playlists";
+    case "topPlaylistsAllTime": return "/top-playlists";
+    case "topGenres": return "/top-genres";
+    case "genreArtists": return "/genre/" + encodeURIComponent(id || "");
     case "settings": return "/settings";
     case "library": return "/settings";
     case "top100": return "/top100";

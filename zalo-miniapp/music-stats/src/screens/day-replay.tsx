@@ -225,7 +225,7 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
       setViewMode('bonus');
     } else if (c.id === 'lifecycle') {
       setViewMode('lifecycle');
-    } else if (c.id === 'affinity') {
+    } else if (c.id === 'affinity' || c.id === 'affinity:playlists') {
       setViewMode('affinity');
     } else if (c.id === 'calendar') {
       setViewMode('calendar');
@@ -483,89 +483,71 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
 
   const canNext = date < today;
 
+  const insightTabs: Array<{ id: typeof viewMode; label: string; icon: JSX.Element }> = [
+    {
+      id: 'affinity',
+      label: 'Yêu thích',
+      icon: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.5-7-9.5A4.2 4.2 0 0 1 9.2 6.3c1.3 0 2.3.7 2.8 1.6.5-.9 1.5-1.6 2.8-1.6A4.2 4.2 0 0 1 19 10.5C19 15.5 12 20 12 20Z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/></svg>,
+    },
+    {
+      id: 'lifecycle',
+      label: 'Vòng đời',
+      icon: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>,
+    },
+    {
+      id: 'day',
+      label: 'Phiên nghe',
+      icon: <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="1.8"/><path d="M12 7.5v4.8l3.2 2" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>,
+    },
+    {
+      id: 'calendar',
+      label: 'Lịch nghe',
+      icon: <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2" fill="none" stroke="currentColor" strokeWidth="1.8"/><path d="M8 3v4M16 3v4M3.5 10h17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>,
+    },
+    {
+      id: 'bonus',
+      label: 'Bonus',
+      icon: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.3 5.7L20 11l-5.7 2.3L12 19l-2.3-5.7L4 11l5.7-2.3L12 3Z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/></svg>,
+    },
+    {
+      id: 'modes',
+      label: 'Chế độ',
+      icon: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.2A8 8 0 0 1 8.8 4a8.2 8.2 0 1 0 11.2 11.2Z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/></svg>,
+    },
+    {
+      id: 'records',
+      label: 'Kỷ lục',
+      icon: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v4a5 5 0 0 1-10 0V4ZM7 6H4.5a1.5 1.5 0 0 0 0 3H7M17 6h2.5a1.5 1.5 0 0 1 0 3H17M12 13v4M9 20h6M10 17h4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>,
+    },
+    {
+      id: 'eras',
+      label: 'Eras',
+      icon: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h11M4 17h14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/><circle cx="18.5" cy="12" r="2" fill="none" stroke="currentColor" strokeWidth="1.8"/></svg>,
+    },
+  ];
+
   return (
     <div className="day-replay-screen">
       <div className="settings-tabs settings-primary-tabs insights-icon-tabs" role="tablist" aria-label="Chế độ xem Insights">
-        <button
-          type="button"
-          role="tab"
-          className={viewMode === 'affinity' ? 'on' : ''}
-          aria-selected={viewMode === 'affinity'}
-          aria-pressed={viewMode === 'affinity'}
-          onClick={() => setViewMode('affinity')}
-        >
-          Yêu thích
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={viewMode === 'lifecycle' ? 'on' : ''}
-          aria-selected={viewMode === 'lifecycle'}
-          aria-pressed={viewMode === 'lifecycle'}
-          onClick={() => setViewMode('lifecycle')}
-        >
-          Vòng đời
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={viewMode === 'day' ? 'on' : ''}
-          aria-selected={viewMode === 'day'}
-          aria-pressed={viewMode === 'day'}
-          onClick={() => setViewMode('day')}
-        >
-          Phiên nghe
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={viewMode === 'calendar' ? 'on' : ''}
-          aria-selected={viewMode === 'calendar'}
-          aria-pressed={viewMode === 'calendar'}
-          onClick={() => setViewMode('calendar')}
-        >
-          Lịch nghe
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={viewMode === 'bonus' ? 'on' : ''}
-          aria-selected={viewMode === 'bonus'}
-          aria-pressed={viewMode === 'bonus'}
-          onClick={() => setViewMode('bonus')}
-        >
-          Bonus
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={viewMode === 'modes' ? 'on' : ''}
-          aria-selected={viewMode === 'modes'}
-          aria-pressed={viewMode === 'modes'}
-          onClick={() => setViewMode('modes')}
-        >
-          Chế độ
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={viewMode === 'records' ? 'on' : ''}
-          aria-selected={viewMode === 'records'}
-          aria-pressed={viewMode === 'records'}
-          onClick={() => setViewMode('records')}
-        >
-          Kỷ lục
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={viewMode === 'eras' ? 'on' : ''}
-          aria-selected={viewMode === 'eras'}
-          aria-pressed={viewMode === 'eras'}
-          onClick={() => setViewMode('eras')}
-        >
-          Eras
-        </button>
+        {insightTabs.map(tab => {
+          const active = viewMode === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              className={active ? 'on' : ''}
+              aria-selected={active}
+              aria-pressed={active}
+              aria-label={tab.label}
+              title={tab.label}
+              onClick={() => setViewMode(tab.id)}
+            >
+              {tab.icon}
+              <span className="insights-tab-label">{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {viewMode === 'eras' ? (
@@ -600,7 +582,7 @@ export function DayReplayScreen({ vm, c }: { vm: VM; c: Ctx }) {
       ) : viewMode === 'affinity' ? (
         <PanelErrorBoundary label="Yêu thích 15 ngày" resetKey="affinity">
           <Suspense fallback={<div className="note pretty" role="status">Đang tải bảng yêu thích…</div>}>
-            <LazyCurrentAffinityView vm={vm} c={c} />
+            <LazyCurrentAffinityView vm={vm} c={c} initialKind={c.id === 'affinity:playlists' ? 'playlists' : 'songs'} />
           </Suspense>
         </PanelErrorBoundary>
       ) : viewMode === 'lifecycle' ? (

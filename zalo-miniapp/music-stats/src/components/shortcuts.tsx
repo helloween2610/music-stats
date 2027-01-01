@@ -768,8 +768,9 @@ function resolvePreviewTracks(
   startIndex = 0,
   skipFirst = false,
   wrap = false,
+  oldestFirst = false,
 ): QueuePreviewTrack[] | undefined {
-  let list: QueuePreviewTrack[] = [];
+  let list: Array<QueuePreviewTrack & { lastPlayed?: string }> = [];
   if (energySource?.kind === 'tracks') {
     list = (energySource.tracks || [])
       .map(t => ({ title: String(t?.title || '').trim(), artist: String(t?.artist || '').trim() || undefined }))
@@ -780,8 +781,8 @@ function resolvePreviewTracks(
     if (pl && snap) {
       list = pl.items
         .map(id => snap.tracks[id])
-        .filter(Boolean)
-        .map(t => ({ title: String(t!.title || '').trim(), artist: String(t!.artist || t!.albumArtist || '').trim() || undefined }))
+        .filter((t): t is NonNullable<typeof t> => !!t && !t.disliked && !t.missing)
+        .map(t => ({ title: String(t.title || '').trim(), artist: String(t.artist || t.albumArtist || '').trim() || undefined, lastPlayed: t.lastPlayed }))
         .filter(t => !!t.title);
     }
   } else if (energySource?.kind === 'album') {
@@ -792,21 +793,36 @@ function resolvePreviewTracks(
     list = lib
       .filter((row: any) => fold(row?.albumArtist || row?.album_artist || row?.artist) === targetArtist && fold(canonicalAlbum(row?.albumArtist || row?.album_artist || row?.artist, row?.album)) === targetAlbum)
       .sort((a: any, b: any) => (Number(a?.disc_number ?? a?.discNumber ?? 1) - Number(b?.disc_number ?? b?.discNumber ?? 1)) || (Number(a?.track_number ?? a?.trackNumber ?? 999) - Number(b?.track_number ?? b?.trackNumber ?? 999)))
-      .map((row: any) => ({ title: String(row?.title || '').trim(), artist: String(row?.artist || row?.albumArtist || '').trim() || undefined }))
+      .map((row: any) => ({ title: String(row?.title || '').trim(), artist: String(row?.artist || row?.albumArtist || '').trim() || undefined, lastPlayed: String(row?.last_played || row?.lastPlayed || '') || undefined }))
       .filter(t => !!t.title);
   }
   if (list.length <= 1) return undefined;
+  if (oldestFirst) {
+    const sorted = [...list].sort((a, b) => {
+      const aVal = a.lastPlayed ? Date.parse(a.lastPlayed) : 0;
+      const bVal = b.lastPlayed ? Date.parse(b.lastPlayed) : 0;
+      return (Number.isFinite(aVal) ? aVal : 0) - (Number.isFinite(bVal) ? bVal : 0);
+    });
+    return sorted.slice(0, 5).map(({ title, artist }) => ({ title, artist }));
+  }
   const idx = Math.max(0, Math.min(list.length - 1, startIndex));
   const ordered = skipFirst
     ? (wrap ? [...list.slice(idx + 1), ...list.slice(0, idx)] : list.slice(idx + 1))
     : (wrap ? [...list.slice(idx), ...list.slice(0, idx)] : list.slice(idx));
-  const sliced = ordered.slice(0, 5);
+  const sliced = ordered.slice(0, 5).map(({ title, artist }) => ({ title, artist }));
   return sliced.length ? sliced : undefined;
 }
 
 export function FromHereActions({label,count,totalCount=count,disabled,onShuffle,onArtistShuffle,onPlay,onPlayAll,oneSongPerArtist=false,fullQueueLines=false,energySource,startIndex}:{label:ReactNode;count?:number;totalCount?:number;disabled:boolean;onShuffle:(mode?:PlayPresentation,minutes?:number,oldestFirst?:boolean)=>void;onArtistShuffle?:(minutes?:number)=>void;onPlay:(mode?:PlayPresentation,minutes?:number)=>void;onPlayAll?:(mode?:PlayPresentation,minutes?:number)=>void;onLast?:()=>void;oldestFirst?:boolean;oneSongPerArtist?:boolean;fullQueueLines?:boolean;energySource?:EnergySource;startIndex?:number}) {
   const [presentationOptions,setPresentationOptions]=useState<'fromHere'|'all'|'shuffle'|'oldestFirst'|null>(null);
   const [energyAvailable,setEnergyAvailable]=useState<boolean>(false);
+  const [playlistSnapTick,setPlaylistSnapTick]=useState<number>(0);
+  useEffect(()=>{
+    if(energySource?.kind!=='playlist'||peekPlaylistSnapshot())return;
+    let active=true;
+    void loadPlaylistSnapshot().then(()=>{if(active)setPlaylistSnapTick(v=>v+1);}).catch(()=>{});
+    return()=>{active=false;};
+  },[energySource]);
   useEffect(()=>{
     if(presentationOptions!=='shuffle')return;
     let active=true;
@@ -854,15 +870,16 @@ export function FromHereActions({label,count,totalCount=count,disabled,onShuffle
   const targetTitle=extractLabelText(label);
   const shuffleModeLabel=oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':'Shuffle';
   const presentationModeLabel=presentationOptions==='shuffle'?shuffleModeLabel:presentationOptions==='oldestFirst'?'Lâu chưa nghe':presentationOptions==='fromHere'&&onPlayAll?'Phát từ đây':'Phát';
-  const fromHerePreview=useMemo(()=>resolvePreviewTracks(energySource,startIndex??0,false,false),[energySource,startIndex]);
-  const playAllPreview=useMemo(()=>resolvePreviewTracks(energySource,startIndex??0,false,true),[energySource,startIndex]);
-  const presentationPreview=presentationOptions==='fromHere'?fromHerePreview:presentationOptions==='all'?playAllPreview:undefined;
+  const fromHerePreview=useMemo(()=>resolvePreviewTracks(energySource,startIndex??0,false,false,false),[energySource,startIndex,playlistSnapTick]);
+  const playAllPreview=useMemo(()=>resolvePreviewTracks(energySource,startIndex??0,false,true,false),[energySource,startIndex,playlistSnapTick]);
+  const oldestFirstPreview=useMemo(()=>resolvePreviewTracks(energySource,0,false,false,true),[energySource,playlistSnapTick]);
+  const presentationPreview=presentationOptions==='fromHere'?fromHerePreview:presentationOptions==='all'?playAllPreview:presentationOptions==='oldestFirst'?oldestFirstPreview:fromHerePreview;
   return <div className={`shortcut-native-play-row shortcut-from-here-actions${onPlayAll?" has-play-all":""}`}>
     {presentationOptions?<PlayPresentationChoices disabled={disabled} target={{title:targetTitle,mode:presentationModeLabel,trackCount:presentationOptions==='fromHere'?count:totalCount,previewTracks:presentationPreview}} showShuffleControls={presentationOptions==='shuffle'} energyAvailable={energyAvailable} oneSongPerArtist={oneSongPerArtist} onArtistShuffle={presentationOptions==='shuffle'?onArtistShuffle:undefined} onBack={()=>setPresentationOptions(null)} onSelect={(mode,minutes)=>presentationOptions==='shuffle'?onShuffle(mode,minutes,false):presentationOptions==='oldestFirst'?onShuffle(mode,minutes,true):(presentationOptions==='all'?onPlayAll:onPlay)?.(mode,minutes)}/>:<>
-      <PlayOptionsButton className="shortcut-icon-action shortcut-from-here-shuffle" disabled={disabled} target={{title:targetTitle,mode:shuffleModeLabel,trackCount:totalCount}} label={oneSongPerArtist?'Xáo trộn · mỗi nghệ sĩ 1 bài':'Xáo trộn phát từ đây'} onPlay={()=>onShuffle('normal',undefined,false)} onOptions={()=>setPresentationOptions('shuffle')}><ShortcutIconLabel label={oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':'Xáo trộn từ đây'} kind={oneSongPerArtist?'artistShuffle':'shuffle'}/><QueueActionCount count={totalCount}/></PlayOptionsButton>
+      <PlayOptionsButton className="shortcut-icon-action shortcut-from-here-shuffle" disabled={disabled} target={{title:targetTitle,mode:shuffleModeLabel,trackCount:totalCount,previewTracks:fromHerePreview}} label={oneSongPerArtist?'Xáo trộn · mỗi nghệ sĩ 1 bài':'Xáo trộn phát từ đây'} onPlay={()=>onShuffle('normal',undefined,false)} onOptions={()=>setPresentationOptions('shuffle')}><ShortcutIconLabel label={oneSongPerArtist?'Mỗi nghệ sĩ 1 bài':'Xáo trộn từ đây'} kind={oneSongPerArtist?'artistShuffle':'shuffle'}/><QueueActionCount count={totalCount}/></PlayOptionsButton>
       {onPlayAll&&<PlayOptionsButton className="shortcut-icon-action" disabled={disabled} target={{title:targetTitle,mode:'Phát',trackCount:totalCount,previewTracks:playAllPreview}} label="Phát bài này và toàn danh sách" onPlay={()=>onPlayAll()} onOptions={()=>setPresentationOptions('all')}><QueueScopeIcon all fullLines={fullQueueLines}/><QueueActionCount count={totalCount}/></PlayOptionsButton>}
       <PlayOptionsButton className="shortcut-icon-action" disabled={disabled} target={{title:targetTitle,mode:onPlayAll?'Phát từ đây':'Phát',trackCount:count,previewTracks:fromHerePreview}} label="Phát từ đây" onPlay={()=>onPlay()} onOptions={()=>setPresentationOptions('fromHere')}><QueueFirstPlayIcon fullLines={fullQueueLines}/><QueueActionCount count={count}/></PlayOptionsButton>
-      <PlayOptionsButton className="shortcut-icon-action" disabled={disabled} target={{title:targetTitle,mode:'Lâu chưa nghe',trackCount:totalCount}} label="Phát theo Last played" onPlay={()=>onShuffle('normal',undefined,true)} onOptions={()=>setPresentationOptions('oldestFirst')}><ShortcutIconLabel label="Bài lâu chưa nghe trước" kind="oldestFirst"/><QueueActionCount count={totalCount}/></PlayOptionsButton>
+      <PlayOptionsButton className="shortcut-icon-action" disabled={disabled} target={{title:targetTitle,mode:'Lâu chưa nghe',trackCount:totalCount,previewTracks:oldestFirstPreview}} label="Phát theo Last played" onPlay={()=>onShuffle('normal',undefined,true)} onOptions={()=>setPresentationOptions('oldestFirst')}><ShortcutIconLabel label="Bài lâu chưa nghe trước" kind="oldestFirst"/><QueueActionCount count={totalCount}/></PlayOptionsButton>
     </>}
   </div>;
 }
@@ -2312,7 +2329,6 @@ function ShortcutSheet({entity:e,c,vm,canBack,entry,anchor,open:onOpen,back:onBa
 
 
         {!showRankWeights&&selectMany&&(e.historySelectable||e.queueContext?.kind==='nativeQueue')&&<button type="button" className="shortcut-icon-action shortcut-queue-select" aria-label={e.historySelectable?"Chọn nhiều bài trong lịch sử":"Chọn nhiều bài trong hàng chờ"} onClick={selectMany}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m7 12 3 3 7-7"/></svg><span>Chọn nhiều</span></button>}
-        {!showRankWeights&&canFindSongInTop100(e,songHistoryDetail)&&<button type="button" className="shortcut-find shortcut-icon-action" aria-label={findLabel} aria-description={findLabel} onClick={find}><ShortcutIconLabel label={findLabel} kind="top"/></button>}
         {e.addToLibrary&&<button type="button" className="shortcut-icon-action shortcut-library-add" disabled={(!IOS_APP&&!BROWSER_PREVIEW)||addingToLibrary||addedToLibrary} aria-busy={addingToLibrary} aria-label={addingToLibrary?'Adding to library…':addedToLibrary?'Added to library':'Add to library'} aria-description={addingToLibrary?'Adding to library…':addedToLibrary?'Added to library':'Add to library'} onClick={()=>void addToLibrary()}><span className="shortcut-library-add-symbol" aria-hidden="true">{addingToLibrary?'…':addedToLibrary?'✓':'+'}</span></button>}
         </div>
       </>}
@@ -2327,9 +2343,6 @@ function ShortcutSheet({entity:e,c,vm,canBack,entry,anchor,open:onOpen,back:onBa
           <button type="button" className="shortcut-icon-action" aria-expanded={albumMergeOpen} aria-controls="shortcut-album-merge" onClick={openAlbumMerge}><ShortcutIconLabel label="Merge album" kind="merge"/></button>
           {e.artist&&e.title&&<PlanBookmarkButton saved={albumSaved||!!localAlbumPlan} onToggle={toggleAlbumSaved}/>}
         </div>
-        {e.kind==='album'&&!e.outsideLibrary&&Number(entityHistoryDetail?.currentRank??e.allTimeRank)>=1&&Number(entityHistoryDetail?.currentRank??e.allTimeRank)<=25&&<div className="shortcut-icon-actions shortcut-secondary-actions shortcut-album-ranking-row" role="group" aria-label="Xếp hạng album">
-          <button type="button" className="shortcut-find shortcut-icon-action" aria-label={findLabel} aria-description={findLabel} onClick={find}><ShortcutIconLabel label={findLabel} kind="top"/></button>
-        </div>}
         {albumMergeOpen&&<div id="shortcut-album-merge" className="shortcut-album-merge" role="group" aria-label={`Chọn album đích cho ${e.title}`}>
           <label>Tìm album cùng nghệ sĩ<input value={albumMergeQuery} placeholder="Tên album" onChange={event=>{setAlbumMergeQuery(event.target.value);setAlbumMergeTarget(null);}}/></label>
           <div className="shortcut-album-merge-candidates" role="listbox" aria-label="Album có thể gộp">
@@ -2353,7 +2366,6 @@ function ShortcutSheet({entity:e,c,vm,canBack,entry,anchor,open:onOpen,back:onBa
         <button type="button" className={`shortcut-icon-action playlist-rank-exclude-action${artistRankExcluded?' is-active':''}`} disabled={!artistRankLoaded||artistRankBusy} aria-pressed={artistRankExcluded} aria-label={artistRankExcluded?'Đưa lại vào xếp hạng':'Loại khỏi xếp hạng'} onClick={()=>void toggleArtistRanking()}><ShortcutIconLabel label={artistRankExcluded?'Đưa lại vào xếp hạng':'Loại khỏi xếp hạng'} kind="rankExclude"/></button>
         <button type="button" className="shortcut-icon-action shortcut-artist-cover-action" disabled={artistCoverBusy||!e.artist} aria-busy={artistCoverBusy} aria-label="Tạo cover nghệ sĩ" onClick={()=>void createArtistCover()}><ShortcutIconLabel label={artistCoverBusy?'Đang tạo…':'Tạo cover'} kind="generate"/></button>
 
-        <button type="button" className="shortcut-find shortcut-icon-action" aria-label={findLabel} aria-description={findLabel} onClick={find}><ShortcutIconLabel label={findLabel} kind="top"/></button>
         <button type="button" className="shortcut-icon-action" aria-label="Open in Music" aria-description="Open in Music" disabled={sharing||!e.artist} onClick={()=>void music()}><ShortcutIconLabel label={sharing?'Đang lấy liên kết…':'Open in Music'} kind="music"/></button>
       </div>}
       {!!trailingActions.length&&<div className="shortcut-icon-actions shortcut-secondary-actions" role="group" aria-label="Thao tác khác">
@@ -2451,7 +2463,6 @@ export function PlaylistShortcutSheet({playlist,library,artwork,excludedIds,c,ca
         <button type="button" className={`shortcut-icon-action playlist-rank-exclude-action${rankExcluded?' is-active':''}`} aria-pressed={rankExcluded} aria-label={rankExcluded?'Đưa lại vào ranking':'Loại khỏi ranking'} aria-description={rankExcluded?'Đưa lại vào ranking':'Loại khỏi ranking'} onClick={()=>{const next=togglePlaylistRankExclude(playlist);setRankExcluded(next);c.ptoast(next?'Đã loại playlist khỏi ranking.':'Đã đưa playlist lại vào ranking.');}}><ShortcutIconLabel label={rankExcluded?'Đưa lại vào ranking':'Loại khỏi ranking'} kind="rankExclude"/></button>
         <ListeningPlanButton item={{kind:"playlist",id:playlist.id,title:playlist.name,image:fixedPlaylistCover(playlist)}} notify={c.ptoast}/>
         <PlaylistManagementActions playlist={playlist} close={close}/>
-        {showTopPlaylist&&<button type="button" className="shortcut-find shortcut-icon-action" aria-label="Go to Top playlist" aria-description="Go to Top playlist" onClick={()=>exit(()=>{onDismiss();c.go('topPlaylists');})}><ShortcutIconLabel label="Go to Top playlist" kind="top"/></button>}
       </div>
       <button type="button" className="shortcut-close" onClick={close}>Đóng</button>
     </div>

@@ -29,7 +29,7 @@ export function activateRankingWindow(now:number,visibleOnline:boolean){
 }
 export function rankingPayloadFresh(at:number,_now=Date.now()) {return at>0&&at>=activeEpoch;}
 export function screenUsesPlaylistRanking(screen:string) {
-  return ['today','playlists','playlist','lovedPlaylists','topPlaylists','song','album','artist','overview'].includes(screen);
+  return ['today','playlists','playlist','lovedPlaylists','topPlaylistsAllTime','topGenres','genreArtists','song','album','artist','overview'].includes(screen);
 }
 let playlistManual=0;
 try{playlistManual=Number(localStorage.getItem('stats:playlist-manual-rank-at'))||0;}catch{}

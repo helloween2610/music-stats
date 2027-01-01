@@ -67,13 +67,17 @@ export async function overview(env: Env, scope: Scope, asOf: string, limit = 25)
         (CASE WHEN ${all?1:0}=1 THEN COALESCE(t.duration_s,0)*t.plays_to_12_2024*1000 ELSE 0 END+COALESCE(w.raw_ms,0))/3600000.0 rawHours,
         COALESCE(w.bonus_ms,0)/3600000.0 bonusHours
       FROM w JOIN tracks t ON t.id = w.id WHERE w.pc > 0)`;
-  const top = (key: string, limit: number) =>
-    env.DB.prepare(
-      `${w} SELECT ${key} name,SUM(raw_pc) plays,SUM(raw_pc) rawPlays,SUM(bonus_pc) bonusPlays,SUM(pc) effectivePlays,
+  const top = (key: string, limit: number) => {
+    const expr = key === "genre"
+      ? "CASE WHEN lower(trim(genre))='folk metal' THEN 'VIKING / FOLK METAL' ELSE genre END"
+      : key;
+    return env.DB.prepare(
+      `${w} SELECT ${expr} name,SUM(raw_pc) plays,SUM(raw_pc) rawPlays,SUM(bonus_pc) bonusPlays,SUM(pc) effectivePlays,
               ROUND(SUM(rawHours),1) hours,CAST(SUM(rawHours)*3600000 AS INTEGER) rawDurationMs,
               CAST(SUM(bonusHours)*3600000 AS INTEGER) bonusDurationMs,CAST(SUM(effectiveHours)*3600000 AS INTEGER) effectiveDurationMs,
-              COUNT(*) tracks FROM x WHERE ${key==='COALESCE(album_artist, artist)'?artistRankEligibleSql(key):'1'} AND ${key} IS NOT NULL AND ${key} NOT IN ('','0') GROUP BY 1 ORDER BY SUM(effectiveHours) DESC,name LIMIT ${limit}`,
+              COUNT(*) tracks,COUNT(DISTINCT COALESCE(album_artist, artist)) artists FROM x WHERE ${key==='COALESCE(album_artist, artist)'?artistRankEligibleSql(key):'1'} AND ${key} IS NOT NULL AND ${key} NOT IN ('','0') GROUP BY 1 ORDER BY SUM(effectiveHours) DESC,name LIMIT ${limit}`,
     ).bind(from, end, env.LASTFM_FROM);
+  };
 
   // Hours per artist per month for the same month range as the overview chart.
   // All time / fT04-24 use the full play log, matching the monthly chart.
@@ -131,7 +135,7 @@ export async function overview(env: Env, scope: Scope, asOf: string, limit = 25)
                   COALESCE(rank_weight_override,rank_weight_custom,rank_weight,1) rank_weight
            FROM x WHERE no_rating = 0 ORDER BY pc * COALESCE(rank_weight_override,rank_weight_custom,rank_weight,1) DESC, duration_s DESC, id LIMIT ${limit}`,
         ).bind(from, end, env.LASTFM_FROM),
-    top("genre", 10),
+    top("genre", 50),
     // Albums by album id (two artists' albums can share a title).
     env.DB.prepare(
       `${w} SELECT COALESCE(MIN(CASE WHEN album=grouped_album THEN album_id END),MIN(album_id)) album_id,

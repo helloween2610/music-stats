@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Fragment, type ErrorInfo, type ReactNode } from 'react';
 
 interface PanelErrorBoundaryProps {
   /** Human-readable panel name in Vietnamese (e.g. "Vòng đời bài hát", "Yêu thích 15 ngày") */
@@ -58,6 +58,6 @@ export class PanelErrorBoundary extends Component<PanelErrorBoundaryProps, Panel
         </div>
       );
     }
-    return <div key={this.state.retryCount} style={{ display: 'contents' }}>{this.props.children}</div>;
+    return <Fragment key={this.state.retryCount}>{this.props.children}</Fragment>;
   }
 }

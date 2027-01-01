@@ -7,21 +7,23 @@ import {build} from 'esbuild';
 const compiled=await build({entryPoints:['src/notifications.ts'],bundle:true,write:false,format:'esm',platform:'node'});
 const mod=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].text).toString('base64'));
 
-test('song rank detector chooses the highest milestone and ignores small rises',()=>{
+test('song rank detector reports only Top 1/10/50/100 milestones and ignores rises/25/80',()=>{
   const before=[
     {track_id:'A',rank:101,title:'A',artist:'Artist'},
-    {track_id:'B',rank:30,title:'B',artist:'Artist'},
+    {track_id:'B',rank:55,title:'B',artist:'Artist'},
     {track_id:'C',rank:5,title:'C',artist:'Artist'},
-    {track_id:'D',rank:70,title:'D',artist:'Artist'},
+    {track_id:'D',rank:30,title:'D',artist:'Artist'},
+    {track_id:'E',rank:85,title:'E',artist:'Artist'},
   ];
   const current=[
     {track_id:'A',rank:99,title:'A',artist:'Artist'},
-    {track_id:'B',rank:24,title:'B',artist:'Artist'},
+    {track_id:'B',rank:49,title:'B',artist:'Artist'},
     {track_id:'C',rank:4,title:'C',artist:'Artist'},
-    {track_id:'D',rank:66,title:'D',artist:'Artist'},
+    {track_id:'D',rank:24,title:'D',artist:'Artist'},
+    {track_id:'E',rank:78,title:'E',artist:'Artist'},
   ];
   const rows=mod.detectSongRankEvents(before,current,'2026-10-05');
-  assert.deepEqual(rows.map(row=>[row.entity_id,row.type]),[['A','song_top_100'],['B','song_rank_milestone'],['C','song_rank_rise']]);
+  assert.deepEqual(rows.map(row=>[row.entity_id,row.type]),[['A','song_top_100'],['B','song_rank_milestone']]);
   assert.equal(rows.find(row=>row.entity_id==='B').payload.rise,6);
 });
 
@@ -83,13 +85,20 @@ test('monthly artist leader is seeded silently and reports a new number one in t
   assert.deepEqual(mod.detectMonthlyLeaderEvent(b,{...a,scope:'2026-11'},'2026-11-01'),[]);
 });
 
-test('release detector is silent on seed then reports new, changed and scheduled releases',()=>{
-  const release=(id,title,date)=>({id,title,artist:'Band',date,type:'Album',owned:false,url:'https://musicbrainz.org/'+id,cover:'',sources:['MusicBrainz']});
+test('release detector is silent on seed then reports only Album for release_new (skips Single/EP/Live)',()=>{
+  const release=(id,title,date,type='Album')=>({id,title,artist:'Band',date,type,owned:false,url:'https://musicbrainz.org/'+id,cover:'',sources:['MusicBrainz']});
   const seeded=mod.detectReleaseEvents(null,[release('old','Old','2026-11-01')],'2026-10-05');
   assert.equal(seeded.events.length,0);
-  const result=mod.detectReleaseEvents(seeded.state,[release('old','Old','2026-11-02'),release('new','New','2026-10-12'),release('today','Today','2026-10-05')],'2026-10-05');
+  const result=mod.detectReleaseEvents(seeded.state,[
+    release('old','Old','2026-11-02'),
+    release('new','New','2026-10-12','Album'),
+    release('single','New Single','2026-10-20','Single'),
+    release('ep','New EP','2026-10-21','EP'),
+    release('live','Live Show','2026-10-22','Live'),
+    release('today','Today','2026-10-05','Album'),
+  ],'2026-10-05');
   assert.ok(result.events.some(row=>row.type==='release_date_changed'));
-  assert.ok(result.events.some(row=>row.type==='release_new'));
+  assert.deepEqual(result.events.filter(row=>row.type==='release_new').map(row=>row.entity_id),['new','today']);
   assert.ok(result.events.some(row=>row.type==='release_in_7_days'));
   assert.ok(result.events.some(row=>row.type==='release_today'));
 });
@@ -194,7 +203,7 @@ test('streak entries seed silently, notify new Top 100 members and use replay-st
  assert.equal(entry.fingerprint,mod.detectSongStreakEntryEvents([],[a],'2026-12-20')[0].fingerprint);
 });
 
-for(const [kind,limit] of [['song',100],['artist',25],['album',25]]){
+for(const [kind,limit] of [['artist',10],['album',10]]){
  test(kind+' streak: entry/rise boundaries, no double event, stable replay, silent seed',()=>{
   const row=(id,rank)=>({entity_key:id,artist:'Artist',album:'Album',rank,streakDays:9,streakStart:'2026-01-01',streakEnd:'2026-01-09'});
   const before=[row('entry',limit+1),row('rise',10),row('drop',2),row('same',4),row('outside',limit+5)];
@@ -207,10 +216,13 @@ for(const [kind,limit] of [['song',100],['artist',25],['album',25]]){
   assert.deepEqual(mod.detectStreakRankEvents(kind,current,current,'2026-12-19'),[]);
  });
 }
-test('streak notifications reject below minimum and accept exact threshold',()=>{
- for(const [kind,min] of [['song',5],['artist',7],['album',7]]){
-  const row={entity_key:'id',artist:'Artist',album:'Album',rank:1,streakDays:min-1,streakStart:'2026-01-01',streakEnd:'2026-01-07'};
+test('streak notifications skip songs and enforce Top 10 / 7d threshold for artist & album',()=>{
+ const songRow={entity_key:'id',artist:'Artist',album:'Song',rank:1,streakDays:10,streakStart:'2026-01-01',streakEnd:'2026-01-10'};
+ assert.deepEqual(mod.detectStreakRankEvents('song',[],[songRow],'2026-12-19'),[]);
+ for(const kind of ['artist','album']){
+  const row={entity_key:'id',artist:'Artist',album:'Album',rank:1,streakDays:6,streakStart:'2026-01-01',streakEnd:'2026-01-06'};
   assert.deepEqual(mod.detectStreakRankEvents(kind,[],[row],'2026-12-19'),[]);
-  assert.equal(mod.detectStreakRankEvents(kind,[],[{...row,streakDays:min}],'2026-12-19').length,1);
+  assert.equal(mod.detectStreakRankEvents(kind,[],[{...row,streakDays:7}],'2026-12-19').length,1);
+  assert.equal(mod.detectStreakRankEvents(kind,[],[{...row,rank:11,streakDays:7}],'2026-12-19').length,0);
  }
 });

@@ -37,9 +37,10 @@ import { ScreenApiScope, invalidate, refreshServerData, useApiRefresh, useServer
 import { LIBREQ, startNativeLibraryChangeSync } from "@/lib/sync";
 import { pathOf, Screen, TAB_ICONS, TAB_LABELS, TABS, tabOf, TITLE, uiAtom, UI, WEB_OVERVIEW_SCOPES } from "@/state";
 import { buildVM, Ctx } from "@/vm";
-import { EmptyState, LoadingView } from "./ui";
+import { EmptyState, LoadingView, ToastBanner } from "./ui";
 import { FindSheet, ShareSheet } from "./sheets";
-import { ArtistsAllScreen, BestAlbumsScreen, LovedPlaylistsScreen, NativeWidgetPlaylistPublisher, RecentScreen, PeriodTopScreen, OverviewScreen, RisingScreen, Top100Screen, TodayScreen, TrendScreen, TopPlaylistsScreen } from "@/screens/main";
+import { ArtistsAllScreen, BestAlbumsScreen, LovedPlaylistsScreen, NativeWidgetPlaylistPublisher, RecentScreen, PeriodTopScreen, OverviewScreen, RisingScreen, Top100Screen, TodayScreen, TrendScreen, TopPlaylistsAllTimeScreen, TopGenresScreen, GenreArtistsScreen } from "@/screens/main";
+import { formatGenreTitle } from '@/lib/genre-covers';
 import { ArtistScreen, ArtistSongsScreen, LibraryScreen, RulesScreen, SongScreen, UnmatchedScreen } from "@/screens/detail";
 
 import { PlaylistsScreen, PlaylistScreen, SearchScreen, WidgetPlaylistDeepLink } from "@/screens/playlists";
@@ -116,7 +117,7 @@ function MemoriesRouteScreen(props: any) {
 }
 
 const SCREENS: Record<Screen, (x: any) => JSX.Element> = {
-  album: AlbumRouteScreen, recent: RecentScreen, reconciliation: RecentScreen, dayReplay: DayReplayRouteScreen, insights: InsightsRouteScreen, memories: MemoriesRouteScreen, playlists: PlaylistsScreen, playlist: PlaylistScreen, search: SearchScreen, topPlaylists: TopPlaylistsScreen,
+  album: AlbumRouteScreen, recent: RecentScreen, reconciliation: RecentScreen, dayReplay: DayReplayRouteScreen, insights: InsightsRouteScreen, memories: MemoriesRouteScreen, playlists: PlaylistsScreen, playlist: PlaylistScreen, search: SearchScreen, topPlaylistsAllTime: TopPlaylistsAllTimeScreen, topGenres: TopGenresScreen, genreArtists: GenreArtistsScreen,
   periodTop: PeriodTopScreen, today: TodayScreen, bestAlbums: BestAlbumsScreen, lovedPlaylists: LovedPlaylistsScreen, top100: Top100Screen, artistsAll: ArtistsAllScreen, trend: TrendScreen,
   overview: OverviewScreen, releases: ReleasesRouteScreen, settings: LibraryScreen, library: LibraryScreen, unmatched: UnmatchedScreen, rules: RulesScreen, rising: RisingScreen, song: SongScreen, artist: ArtistScreen, artistSongs: ArtistSongsScreen,
   notifications: NotificationsScreen, releaseYears: DesktopReleaseYearsScreen,
@@ -130,7 +131,7 @@ const SCREENS: Record<Screen, (x: any) => JSX.Element> = {
 const ROUTES: [string, Screen][] = [
   ["/trend", "trend"], ["/trend-month", "trendMonth"], ["/trend-year", "trendYear"], ["/overview", "overview"], ["/releases", "releases"], ["/saved-releases", "savedReleases"], ["/settings", "settings"], ["/library", "settings"],
   ["/notifications", "notifications"], ["/search", "search"],
-  ["/recent", "recent"], ["/reconciliation", "recent"], ["/day-replay", "dayReplay"], ["/day-replay/:id", "dayReplay"], ["/insights", "insights"], ["/insights/:id", "insights"], ["/memories", "memories"], ["/best-albums", "bestAlbums"], ["/loved-playlists", "lovedPlaylists"], ["/playlists", "playlists"], ["/playlists/:id", "playlists"], ["/playlist/:id", "playlist"], ["/top-playlists", "topPlaylists"],
+  ["/recent", "recent"], ["/reconciliation", "recent"], ["/day-replay", "dayReplay"], ["/day-replay/:id", "dayReplay"], ["/insights", "insights"], ["/insights/:id", "insights"], ["/memories", "memories"], ["/best-albums", "bestAlbums"], ["/loved-playlists", "lovedPlaylists"], ["/playlists", "playlists"], ["/playlists/:id", "playlists"], ["/playlist/:id", "playlist"], ["/top-playlists", "topPlaylistsAllTime"], ["/top-playlists-all-time", "topPlaylistsAllTime"], ["/top-genres", "topGenres"], ["/genre/:id", "genreArtists"], ["/genre/*", "genreArtists"],
   ["/period-top/:id", "periodTop"], ["/top100", "top100"], ["/artists", "artistsAll"], ["/unmatched", "unmatched"], ["/rules", "rules"], ["/rising", "rising"], ["/album/:id", "album"], ["/song/:id", "song"], ["/artist/:id", "artist"], ["/artist-songs/:id", "artistSongs"],
   ["/", "today"],
 ];
@@ -319,7 +320,8 @@ const topShortcuts = (preference:unknown):QuickShortcut[] => [
   {label:`Top ${topLimit('songs',preference)} bài`,sub:'All time',screen:'top100',icon:'♪'},
   {label:`Top ${topLimit('albums',preference)} Albums`,sub:'All time',screen:'periodTop',id:'albums~all',icon:'□'},
   {label:`Top ${topLimit('artists',preference)} nghệ sĩ`,sub:'All time',screen:'artistsAll',icon:'◉'},
-  {label:`Top ${topLimit('playlists',preference)} playlist`,sub:'Ranking playlist',screen:'topPlaylists',icon:'▦'},
+  {label:`Top ${topLimit('playlists',preference)} Playlist`,sub:'All time',screen:'topPlaylistsAllTime',icon:'▦'},
+  {label:'Top 12 Genre',sub:'All time',screen:'topGenres',icon:'◈'},
 ];
 const TREND_SHORTCUTS: QuickShortcut[] = [
   {label:'Đang lên hạng',sub:'Diễn biến',screen:'trend',view:{trendMode:'rising'},icon:'↗'},
@@ -908,13 +910,15 @@ function Shell() {
   const headerTitle=screen==='today' ? `${SHORT_WEEKDAYS[dow(today)]} ${currentDate.d}/${currentDate.m}`
     : screen==='top100' ? `Top ${topLimit('songs',p.periodListSize)} bài All time`
     : screen==='artistsAll' ? `Top ${MAC_DESKTOP?24:topLimit('artists',p.periodListSize)} nghệ sĩ All time`
-    : screen==='topPlaylists' ? `Top ${topLimit('playlists',p.periodListSize)} playlist All time`
+    : screen==='topPlaylistsAllTime' ? `Top ${topLimit('playlists',p.periodListSize)} Playlist All time`
+    : screen==='topGenres' ? 'Top 12 Genre All time'
+    : screen==='genreArtists' ? (formatGenreTitle(id) || TITLE.genreArtists)
     : screen==='periodTop' && topPeriod(id).kind==='albums' && topPeriod(id).scope==='all' ? `Top ${MAC_DESKTOP?21:topLimit('albums',p.periodListSize)} Albums All time`
     : screen==='trendMonth' ? `Tháng ${currentDate.m}`
     : screen==='trendYear' ? `Năm ${currentDate.y}`
     : screen==='periodTop' ? periodTopTitle(id,screenView(p,pathOf(screen,id)).periodFilter) : (DESKTOP_SHELL ? desktopPeriodTitle(screen,today) : undefined) || TITLE[screen];
   useEffect(()=>{
-    if(screen!=='top100'&&screen!=='artistsAll'&&screen!=='topPlaylists')setP(q=>q.rankFocus?{...q,rankFocus:undefined}:q);
+    if(screen!=='top100'&&screen!=='artistsAll'&&screen!=='topPlaylistsAllTime')setP(q=>q.rankFocus?{...q,rankFocus:undefined}:q);
   },[location.key]);
   useLayoutEffect(()=>{
     const pending=pendingSectionScroll.current;
@@ -1075,7 +1079,7 @@ function Shell() {
       {IOS_APP && !IPAD_LAYOUT && !MAC_DESKTOP && <CyclingModeHost notify={notify}/>}
       {!DESKTOP_SHELL && (!immersive || screen==='player') && <PageSwitcher activeTab={activeTab} screen={screen} today={today} periodListSize={p.periodListSize} openTab={openTab} openPage={openPage} notify={notify}/>}
       {quickMenu&&<QuickShortcutMenu title={quickMenu==='overview'?'Trang Top':quickMenu==='trend'?'Diễn biến':'Sắp ra mắt'} subtitle={quickMenu==='overview'?'Mở nhanh từ Tổng quan':quickMenu==='trend'?'Mở nhanh các tab Diễn biến':'Mở nhanh các tab phát hành'} items={shortcutItems} close={()=>setQuickMenu(null)} open={openShortcut}/>}
-      {p.ptoast && <div className={`toast${canBack&&!DESKTOP_SHELL?' has-header-back':''}`}><div>{p.ptoast}</div></div>}
+      {p.ptoast && <ToastBanner message={p.ptoast} onDismiss={() => setP(q => ({ ...q, ptoast: "" }))} />}
       </PanePortalProvider>
       {IPAD_LAYOUT&&<div ref={setRightPortalTarget} className="ipad-pane-portals"/>}
       </div>
@@ -1168,7 +1172,7 @@ function PageSwitcher({activeTab,screen,today,periodListSize,openTab,openPage,no
         {column.map(index=>{
           const tab=TABS[index];
           const standalonePage=screen==='trendMonth'||screen==='trendYear'||screen==='savedReleases'||screen==='insights'||screen==='memories';
-          const activeGroup=(screen===tab || (tab==='overview' && (screen==='top100'||screen==='artistsAll'||screen==='periodTop'||screen==='topPlaylists')));
+          const activeGroup=(screen===tab || (tab==='overview' && (screen==='top100'||screen==='artistsAll'||screen==='periodTop'||screen==='topPlaylistsAllTime'||screen==='topGenres'||screen==='genreArtists')));
           const beforePages=tab==='trend' && featureFlags.insights
             ? [
                 {screen:'insights' as Screen,label:'Insights',icon:'zi-star' as const},
@@ -1182,7 +1186,7 @@ function PageSwitcher({activeTab,screen,today,periodListSize,openTab,openPage,no
               ]
             : [];
           const children=tab==='overview'
-              ? [{screen:'top100' as Screen,label:`Top ${topLimit('songs',periodListSize)} Song`},{screen:'artistsAll' as Screen,label:`Top ${topLimit('artists',periodListSize)} Artist`},{screen:'periodTop' as Screen,id:`albums~all~${today}`,label:`Top ${topLimit('albums',periodListSize)} Album`},{screen:'topPlaylists' as Screen,label:`Top ${topLimit('playlists',periodListSize)} Playlist`}]
+              ? [{screen:'top100' as Screen,label:`Top ${topLimit('songs',periodListSize)} Song`},{screen:'artistsAll' as Screen,label:`Top ${topLimit('artists',periodListSize)} Artist`},{screen:'periodTop' as Screen,id:`albums~all~${today}`,label:`Top ${topLimit('albums',periodListSize)} Album`},{screen:'topPlaylistsAllTime' as Screen,label:`Top ${topLimit('playlists',periodListSize)} Playlist`},{screen:'topGenres' as Screen,label:'Top 12 Genre'}]
               : [];
           const beforeButtons=beforePages.map(page=><button key={page.screen} type="button" role="menuitem" data-switch-key={`page:${page.screen}`} data-switch-kind="page" data-switch-screen={page.screen} data-switch-parent={tab} className={'page-switcher-main'+(screen===page.screen?' on':'')} onClick={()=>{setExpanded(false);openPage({screen:page.screen},tab);}}>
               <Icon icon={page.icon}/><span>{page.label}</span>

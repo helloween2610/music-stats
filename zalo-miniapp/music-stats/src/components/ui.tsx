@@ -1,5 +1,6 @@
 import { MAC_DESKTOP } from '@/config';
 import { type Ref, CSSProperties, Fragment, ReactNode, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { longPress } from "@/lib/long-press";
 import { shouldReduceMotion } from "@/lib/motion-preference";
 
@@ -113,7 +114,7 @@ export function SecLink({ title, link, onTap, onHold }: { title: ReactNode; link
     <div className="sec-row">
       <div className="sec">{title}</div>
       <button type="button" className="link link-button" disabled={!onTap}
-        title={onHold?'Nhấn để xem Loved playlist; nhấn giữ để xem tất cả playlist':undefined}
+        title={onHold?'Nhấn để xem Loved playlist; nhấn giữ để xem Top PL yêu thích':undefined}
         onPointerDown={event=>{if(onHold&&event.isPrimary&&event.button===0)gesture.current!.start(event.clientX,event.clientY);}}
         onPointerMove={event=>gesture.current!.move(event.clientX,event.clientY)}
         onPointerUp={()=>gesture.current!.end()}
@@ -227,4 +228,58 @@ export function LoadingView() {
       </div>
     </div>
   );
+}
+
+type ToastTone = 'success' | 'error' | 'info';
+
+function inferToastTone(message: string): ToastTone {
+  const m = message.trim();
+  if (/^(chưa\s+(tải|tạo|lưu|thực hiện|thêm|xoá|xóa|mở|phát|điều khiển|đối soát|tìm|có|hỗ trợ)|không thể|không hợp lệ|không thành công|lỗi\b|thất bại|không tìm thấy|không có\b|bị chặn|vượt quá|thiếu\s|chỉ điều khiển|server trả về|hãy thử lại)/i.test(m)) {
+    return 'error';
+  }
+  if (/^(đang phát|đang mở|đã |hoàn tất|xong\b|sao chép|mood\s.*·\s*đang phát)/i.test(m) || /(^|\s)(thành công|hoàn tất|đang phát)/i.test(m)) {
+    return 'success';
+  }
+  if (/(^|\s|;)(chưa\s+(tải|tạo|lưu|thực hiện|thêm|xoá|xóa|mở|phát|điều khiển|đối soát|tìm|có|hỗ trợ)|không thể|không hợp lệ|không thành công|lỗi\b|thất bại|không tìm thấy|không có\b|bị chặn|vượt quá|thiếu\s|hãy thử lại|bị loại khỏi hàng chờ)/i.test(m)) {
+    return 'error';
+  }
+  return 'info';
+}
+
+export function ToastBanner({ message, onDismiss }: { message: string; onDismiss?: () => void }) {
+  if (!message) return null;
+  const tone = inferToastTone(message);
+  const content = (
+    <div className="toast" role={tone === 'error' ? 'alert' : 'status'} aria-live="polite">
+      <button
+        type="button"
+        className={`toast-pill is-${tone}`}
+        onClick={onDismiss}
+        title="Nhấn để đóng thông báo"
+      >
+        <span className="toast-icon" aria-hidden="true">
+          {tone === 'success' ? (
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="10" cy="10" r="7.5" strokeOpacity="0.45" strokeWidth="1.5" />
+              <path d="M6.8 10.2 9 12.4l4.4-4.6" />
+            </svg>
+          ) : tone === 'error' ? (
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="10" cy="10" r="7.5" strokeOpacity="0.5" strokeWidth="1.5" />
+              <path d="M10 6.5v4.2" />
+              <circle cx="10" cy="13.5" r="0.8" fill="currentColor" stroke="none" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="10" cy="10" r="7.5" strokeOpacity="0.45" strokeWidth="1.5" />
+              <path d="M10 9v4.2" />
+              <circle cx="10" cy="6.5" r="0.8" fill="currentColor" stroke="none" />
+            </svg>
+          )}
+        </span>
+        <span className="toast-text">{message}</span>
+      </button>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

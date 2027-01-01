@@ -1471,7 +1471,7 @@ export function playlistLibraryIndex(rows: any[]) {
 }
 
 
-export type PlaylistRankRow = { contentContribution?:number; usageContribution?:number; id:string; name:string; rank:number; allTimeRank?:number; metadata:MetaItem[]; v:string; avg:number; score:number; referenceScore:number; recency:number; trackCount:number; lastPlayedMs:number; hue:number; explanation:string; change?:number; comparison?:string; bestRank?:number; loved?:boolean; path?:string; rawPlays?:number; effectivePlays?:number; rawHours?:number; effectiveHours?:number };
+export type PlaylistRankRow = { contentContribution?:number; usageContribution?:number; usageScore?:number; usageSessions?:number; id:string; name:string; rank:number; allTimeRank?:number; metadata:MetaItem[]; v:string; avg:number; score:number; referenceScore:number; recency:number; trackCount:number; lastPlayedMs:number; hue:number; explanation:string; change?:number; comparison?:string; bestRank?:number; loved?:boolean; path?:string; rawPlays?:number; effectivePlays?:number; rawHours?:number; effectiveHours?:number };
 export type PlaylistMetaRow = { contentContribution:number; usageContribution:number; id:string; metadata:MetaItem[]; explanation:string; avg:number; referenceScore:number; recency:number; trackCount:number; lastPlayedMs:number };
 
 export function sortPlaylistsByRank(playlists:Playlist[],rankRows:Pick<PlaylistRankRow,'id'|'rank'>[],source:Playlist[]=playlists) {
@@ -2003,7 +2003,7 @@ function playlistRankExplanation(r:any) {
     const usageDepth=playlistNumbers[0].format((Math.max(0,Math.min(1,r.usageDepth||0))*100));
     const contentPercent=Math.round(100*playlistContentWeight(r.playlist.name));
     const usagePercent=100-contentPercent;
-    return `Điểm ${contentPercent}/${usagePercent} ${score}: ${vn(r.usageSessions||0)} ngày nghe hợp lệ; mỗi session cần ít nhất 2 bài khác nhau và tổng thời lượng hơn 5 phút. Mỗi ngày gộp bài khác nhau từ các session hợp lệ và giữa các thiết bị, không đếm lặp bài. Dữ liệu cũ chỉ có số lượng được giữ bảo thủ, không cộng đoán. Usage tăng chậm theo số bài, tính trên thang tuyệt đối; 5 bài = 1 đơn vị, Hệ số từng ngày = (3/15) × số ngày nghe hợp lệ liên tiếp, tối đa 3 từ ngày thứ 15; ngắt ngày thì bắt đầu lại. Usage = tổng (đơn vị từng ngày × hệ số ngày đó × phần còn lại sau giảm), không tăng hồi tố hệ số ngày cũ, không chặn 100. Đơn vị của từng ngày giảm đều còn 50% sau 15 ngày và về 0 sau 30 ngày, rồi cộng các đơn vị còn lại để tính Usage; nghe mới không khôi phục điểm cũ. ${usagePercent}% Usage + ${contentPercent}% chất lượng nội dung. Content thô dùng tổng lượt hiệu dụng mỗi bài chia √max(1, số playlist theo metadata nhưng bỏ tên chứa Collect), rồi nhân 30^0,25 và chia (số bài + 10)^0,75; hệ số giữ nguyên Content của playlist 20 bài. Content = 20 × ln(1 + Content thô / 10), thang tuyệt đối không chặn 100. Content ${playlistNumbers[1].format(Number(r.legacyScore))}, Usage ${playlistNumbers[1].format(Number(r.usageScore))}.`;
+    return `Điểm ${contentPercent}/${usagePercent} ${score}: ${vn(r.usageSessions||0)} ngày nghe hợp lệ; mỗi session cần ít nhất 2 bài khác nhau và tổng thời lượng hơn 5 phút. Mỗi ngày gộp bài khác nhau từ các session hợp lệ và giữa các thiết bị, không đếm lặp bài. Dữ liệu cũ chỉ có số lượng được giữ bảo thủ, không cộng đoán. Usage tăng chậm theo số bài, tính trên thang tuyệt đối; 5 bài = 1 đơn vị, Hệ số từng ngày = 1 + 0,5 × min(chuỗi − 1, 6)/6 (1,0× ở ngày 1, tối đa 1,5× từ ngày thứ 7); ngắt ngày thì bắt đầu lại. Usage = tổng (đơn vị từng ngày × hệ số ngày đó × phần còn lại sau giảm), không tăng hồi tố hệ số ngày cũ, không chặn 100. Đơn vị của từng ngày giảm đều còn 50% sau 15 ngày và về 0 sau 30 ngày, rồi cộng các đơn vị còn lại để tính Usage; nghe mới không khôi phục điểm cũ. ${usagePercent}% Usage + ${contentPercent}% chất lượng nội dung. Content thô dùng tổng lượt hiệu dụng mỗi bài chia max(1, số playlist)^0,3 (bỏ tên chứa Collect), rồi nhân 30^0,25 và chia (số bài + 10)^0,75; hệ số giữ nguyên Content của playlist 20 bài. Content = 20 × ln(1 + Content thô / 10), thang tuyệt đối không chặn 100. Content ${playlistNumbers[1].format(Number(r.legacyScore))}, Usage ${playlistNumbers[1].format(Number(r.usageScore))}.`;
   }
   return `Level ${r.level} chỉ dùng để phân loại và kiểm tra đủ điều kiện, không nhân vào điểm. ${vn(r.plays)} lượt / ${vn(r.trackCount)} bài = ${avg}. Điểm = 30^0,25 × tổng lượt đóng góp S ÷ (số bài + 10)^0,75${r.useRecency?` × recency^${recencyPower}`:''} = ${score}. ${recencyDetail}`;
 }
@@ -2029,7 +2029,7 @@ function playlistStatMetadata(r:any, includeRanking:boolean):MetaItem[] {
   ].filter(Boolean) as MetaItem[];
 }
 
-type PlaylistStatRow={playlist:Playlist;index:number;trackCount:number;plays:number;contentPlays:number;rawPlays:number;hours:number;rawHours:number;avg:number;level:number;score:number;referenceScore:number;legacyScore:number;usageScore:number;usageSessions:number;usageDepthSum:number;usageDepth:number;confidence:number;globalConfidence:number;lastPlayedMs:number;recency:number;coverage:number;useRecency:boolean;memberFingerprint:string};
+type PlaylistStatRow={playlist:Playlist;index:number;trackCount:number;playedTrackCount:number;plays:number;contentPlays:number;rawPlays:number;hours:number;rawHours:number;avg:number;level:number;score:number;referenceScore:number;legacyScore:number;usageScore:number;usageSessions:number;usageDepthSum:number;usageDepth:number;confidence:number;globalConfidence:number;lastPlayedMs:number;recency:number;coverage:number;useRecency:boolean;memberFingerprint:string};
 type PlaylistStatsResult={key:string;rows:PlaylistStatRow[];folderTreeVersion?:number};
 const PLAYLIST_DERIVED_CACHE_LIMIT=8;
 const playlistStatsCache=new Map<string,PlaylistStatRow[]>();
@@ -2153,13 +2153,13 @@ function playlistStatsResult(snapshot:PlaylistSnapshot|null, library:any[]|undef
     const effectiveDurationMs=Number(owned.effectiveDurationMs);
     const rawDurationMs=Number(owned.rawDurationMs);
     const played=playlistLastPlayedSeconds(owned.last_played ?? owned.lastPlayed ?? track.lastPlayed)*1000;
-    return {memberKey,plays:p,contentPlays:p/Math.sqrt(Math.max(1,countById.get(id)||0)),rawPlays:raw,played,recency:playlistTrackRecencyFactor(played,now),
+    return {memberKey,plays:p,contentPlays:p/Math.pow(Math.max(1,countById.get(id)||0),0.3),rawPlays:raw,played,recency:playlistTrackRecencyFactor(played,now),
       seconds:owned.effectiveDurationMs!=null&&Number.isFinite(effectiveDurationMs)?effectiveDurationMs/1000:p*duration,
       rawSeconds:owned.rawDurationMs!=null&&Number.isFinite(rawDurationMs)?rawDurationMs/1000:raw*duration};
   };
   const members=new Map<string,ReturnType<typeof resolveMember>>();
   const rows:PlaylistStatRow[]=snapshot.playlists.map((playlist,index)=>{
-    let trackCount=0, plays=0, contentPlays=0, rawPlays=0, seconds=0, rawSeconds=0, lastPlayedMs=NaN, recencyTotal=0, recencyWeight=0;
+    let trackCount=0, playedTrackCount=0, plays=0, contentPlays=0, rawPlays=0, seconds=0, rawSeconds=0, lastPlayedMs=NaN, recencyTotal=0, recencyWeight=0;
     const seen=new Set<string>(),memberKeys:string[]=[];
     for(const id of playlist.items){
       let member=members.get(id);
@@ -2171,6 +2171,7 @@ function playlistStatsResult(snapshot:PlaylistSnapshot|null, library:any[]|undef
       seen.add(member.memberKey);
       memberKeys.push(member.memberKey);
       trackCount++;
+      if(member.rawPlays>0)playedTrackCount++;
       plays+=member.plays;
       contentPlays+=member.contentPlays;
       rawPlays+=member.rawPlays;
@@ -2190,7 +2191,7 @@ function playlistStatsResult(snapshot:PlaylistSnapshot|null, library:any[]|undef
     const usageDepthSum=Object.values(usageDays).reduce((a,b)=>a+b,0);
     const usageDepth=usageSessions?Math.min(1,usageDepthSum/usageSessions):0;
     lastPlayedMs=sharedPlaylistLastPlayed(playlist)||NaN;
-    return {playlist,index,trackCount,plays,contentPlays,rawPlays,hours:seconds/3600,rawHours:rawSeconds/3600,avg,level,score,referenceScore,
+    return {playlist,index,trackCount,playedTrackCount,plays,contentPlays,rawPlays,hours:seconds/3600,rawHours:rawSeconds/3600,avg,level,score,referenceScore,
       legacyScore:referenceScore,usageScore:0,usageSessions,usageDepthSum,usageDepth,confidence:1,globalConfidence:0,lastPlayedMs,recency,coverage,useRecency,
       memberFingerprint:playlistContentHash(memberKeys.sort())};
   });
@@ -2229,7 +2230,7 @@ function playlistKeywordsRevision() { return playlistContentHash(readPlaylistKey
 function playlistRankRowFromStats(r:PlaylistStatRow,rank:number):PlaylistRankRow {
   return {
     id:r.playlist.id,name:r.playlist.name,rank,allTimeRank:rank,
-    ...(!r.useRecency?{contentContribution:r.legacyScore*playlistContentWeight(r.playlist.name),usageContribution:r.usageScore*(1-playlistContentWeight(r.playlist.name))}:{}),
+    ...(!r.useRecency?{contentContribution:r.legacyScore*playlistContentWeight(r.playlist.name),usageContribution:r.usageScore*(1-playlistContentWeight(r.playlist.name)),usageScore:r.usageScore,usageSessions:r.usageSessions}:{}),
     v:fmtPlays(Math.round(r.avg*10)/10),avg:r.avg,score:r.score,referenceScore:r.referenceScore,
     recency:r.recency,trackCount:r.trackCount,rawPlays:r.rawPlays,effectivePlays:r.plays,
     rawHours:r.rawHours,effectiveHours:r.hours,lastPlayedMs:r.lastPlayedMs,hue:r.index*137.508%360,
@@ -2324,15 +2325,65 @@ function playlistRankBaseRows(stats:PlaylistStatsResult,excluded?:ReadonlySet<st
   const ranked=rows.map((r:any,k:number)=>playlistRankRowFromStats(r,k+1));
   return boundedPlaylistCacheSet(playlistRankBaseCache,key,ranked);
 }
+export function buildAllTimePlaylistRankRows(snapshot:PlaylistSnapshot|null, library:any[]|undefined, limit=20, excluded?:ReadonlySet<string>, revision?: PlaylistInputRevision):PlaylistRankRow[] {
+  const stats=playlistStatsResult(snapshot,library,false,revision);
+  const eligible=stats.rows.filter(r=>r.level>0 && !playlistRankExcluded(r.playlist.name) && !playlistRankUserExcluded(r.playlist,excluded));
+  const scored=eligible.map(r=>{
+    const contentAbs=playlistAbsoluteContentScore(r.referenceScore);
+    const contentPts=60*Math.min(1,contentAbs/75);
+    const hoursPts=20*Math.min(1,Math.log1p(Math.max(0,r.hours))/Math.log1p(100));
+    const trackCov=r.trackCount>0?Math.min(1,(r.playedTrackCount||0)/r.trackCount):0;
+    const coveragePts=10*Math.sqrt(trackCov);
+    const allTimeDays=Math.max(0,r.usageSessions||0);
+    const usagePts=10*Math.min(1,Math.log1p(allTimeDays)/Math.log1p(30));
+    const score=contentPts+hoursPts+coveragePts+usagePts;
+    const detail=`Điểm All time ${playlistNumbers[1].format(score)}/100 (không giảm sau 30 ngày, công bằng mọi tên playlist): Nội dung ${playlistNumbers[1].format(contentPts)}/60 (Content ${playlistNumbers[1].format(contentAbs)}, chia sẻ c^0,3) + Giờ nghe ${playlistNumbers[1].format(hoursPts)}/20 (${playlistNumbers[1].format(r.hours)}h) + Độ phủ ${playlistNumbers[1].format(coveragePts)}/10 (${r.playedTrackCount}/${r.trackCount} bài đã nghe) + Sử dụng tích lũy ${playlistNumbers[1].format(usagePts)}/10 (${allTimeDays} ngày nghe hợp lệ, không hết hạn sau 30 ngày).`;
+    return {r,score,contentPts,hoursPts,coveragePts,usagePts,detail};
+  }).sort((a,b)=>b.score-a.score || b.r.hours-a.r.hours || b.r.avg-a.r.avg
+    || foldedPlaylistText(a.r.playlist.name).localeCompare(foldedPlaylistText(b.r.playlist.name),'vi')
+    || normalizedPlaylistId(a.r.playlist.id).localeCompare(normalizedPlaylistId(b.r.playlist.id),'en'));
+  return scored.slice(0,limit).map((item,index)=>{
+    const r=item.r;
+    const rank=index+1;
+    const lastPlayedMs=sharedPlaylistLastPlayed(r.playlist)||NaN;
+    const meta:MetaItem[]=[
+      {title:'Level ranking',text:`L${r.level}`,detail:`Level ${r.level} · ${item.detail}`,tone:'gray',color:playlistRankLevelColor(r.level)},
+      {title:'Điểm All time',text:`${playlistNumbers[1].format(item.score)}đ`,detail:item.detail,tone:'gold'},
+      {title:'Số bài',text:`${vn(r.trackCount)}♪`,detail:`${vn(r.playedTrackCount)}/${vn(r.trackCount)} bài đã nghe trong playlist`,tone:'gray'},
+      {title:'Play Average',text:fmtPlays(Math.round(r.avg*10)/10),detail:playlistListeningExplanation(r),tone:'gold'},
+      {title:'Lần nghe cuối',text:Number.isFinite(lastPlayedMs)&&lastPlayedMs>0?'▷'+elapsedAgeLabel(lastPlayedMs/1000):'-',detail:'Lần phát từ chính playlist',tone:'gray',color:Number.isFinite(lastPlayedMs)&&lastPlayedMs>0?lastPlayedColor(lastPlayedMs/1000):undefined},
+    ];
+    return {
+      id:r.playlist.id,name:r.playlist.name,rank,allTimeRank:rank,
+      contentContribution:item.contentPts,usageContribution:item.usagePts,
+      usageScore:item.usagePts,usageSessions:r.usageSessions,
+      v:fmtPlays(Math.round(r.avg*10)/10),avg:r.avg,score:item.score,referenceScore:r.referenceScore,
+      recency:r.recency,trackCount:r.trackCount,rawPlays:r.rawPlays,effectivePlays:r.plays,
+      rawHours:r.rawHours,effectiveHours:r.hours,lastPlayedMs,hue:r.index*137.508%360,
+      explanation:item.detail,metadata:meta,
+    };
+  });
+}
+
 export function buildPlaylistRankRows(snapshot:PlaylistSnapshot|null, library:any[]|undefined, limit=10, excluded?:ReadonlySet<string>, saveHistory=false, revision?: PlaylistInputRevision):PlaylistRankRow[] {
   const ranked=playlistRankBaseRows(playlistStatsResult(snapshot,library,false,revision),excluded);
+  const allTimeRankById=new Map(
+    buildAllTimePlaylistRankRows(snapshot,library,snapshot?.playlists.length || 1000,excluded,revision)
+      .map(r=>[r.id,r.rank]),
+  );
   // Persist one complete ranking, independent of each screen's display limit.
   return decoratePlaylistRankHistory(ranked,snapshot,saveHistory).slice(0,limit).map(row=>{
+    const allTimeRank=allTimeRankById.get(row.id);
+    const withAllTimeRank={
+      ...row,
+      allTimeRank,
+      ...(allTimeRank!==row.allTimeRank ? {change:undefined,bestRank:undefined,comparison:undefined} : {}),
+    };
     const playlist=snapshot?.playlists.find(p=>p.id===row.id);
-    if(!playlist)return row;
+    if(!playlist)return withAllTimeRank;
     const lastPlayedMs=sharedPlaylistLastPlayed(playlist);
-    if(!lastPlayedMs)return {...row,lastPlayedMs:NaN,metadata:[...row.metadata.filter(item=>item.title!=='Lần nghe cuối'),{title:'Lần nghe cuối',text:'-',tone:'gray' as const}]};
-    return {...row,lastPlayedMs,metadata:row.metadata.map(item=>item.title==='Lần nghe cuối'?{...item,text:'▷'+elapsedAgeLabel(lastPlayedMs/1000),color:lastPlayedColor(lastPlayedMs/1000)}:item)};
+    if(!lastPlayedMs)return {...withAllTimeRank,lastPlayedMs:NaN,metadata:[...withAllTimeRank.metadata.filter(item=>item.title!=='Lần nghe cuối'),{title:'Lần nghe cuối',text:'-',tone:'gray' as const}]};
+    return {...withAllTimeRank,lastPlayedMs,metadata:withAllTimeRank.metadata.map(item=>item.title==='Lần nghe cuối'?{...item,text:'▷'+elapsedAgeLabel(lastPlayedMs/1000),color:lastPlayedColor(lastPlayedMs/1000)}:item)};
   });
 }
 

@@ -3043,6 +3043,41 @@ final class CloudPlayStore {
                 rebuilt_at INTEGER NOT NULL
             )
         """)
+        execute("""
+            CREATE TABLE IF NOT EXISTS historical_month_rank_cache (
+                period TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                rank INTEGER NOT NULL,
+                PRIMARY KEY(period, track_id)
+            )
+        """)
+        execute("CREATE INDEX IF NOT EXISTS idx_hmrc_track ON historical_month_rank_cache(track_id, period)")
+        execute("""
+            CREATE TABLE IF NOT EXISTS historical_month_rank_meta (
+                period TEXT PRIMARY KEY NOT NULL,
+                fingerprint TEXT NOT NULL,
+                row_count INTEGER NOT NULL,
+                rebuilt_at INTEGER NOT NULL
+            )
+        """)
+        execute("""
+            CREATE TABLE IF NOT EXISTS historical_affinity_month_cache (
+                period TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                rank INTEGER NOT NULL,
+                score REAL NOT NULL,
+                PRIMARY KEY(period, track_id)
+            )
+        """)
+        execute("CREATE INDEX IF NOT EXISTS idx_hamc_track ON historical_affinity_month_cache(track_id, period)")
+        execute("""
+            CREATE TABLE IF NOT EXISTS historical_affinity_month_meta (
+                period TEXT PRIMARY KEY NOT NULL,
+                fingerprint TEXT NOT NULL,
+                row_count INTEGER NOT NULL,
+                rebuilt_at INTEGER NOT NULL
+            )
+        """)
     }
 
     private func scalar(_ sql: String) -> Int {
@@ -4071,8 +4106,11 @@ final class CloudPlayStore {
             """
             let bindings: [Any?] = [range.from, end, lastfmFrom]
             func top(_ key: String, _ rowLimit: Int) -> [[String: Any]] {
-                queryRows("""
-                    \(w) SELECT \(key) name,SUM(pc) plays,ROUND(SUM(hours),1) hours,COUNT(*) tracks
+                let expr = key == "genre"
+                    ? "CASE WHEN lower(trim(genre))='folk metal' THEN 'VIKING / FOLK METAL' ELSE genre END"
+                    : key
+                return queryRows("""
+                    \(w) SELECT \(expr) name,SUM(pc) plays,ROUND(SUM(hours),1) hours,COUNT(*) tracks,COUNT(DISTINCT COALESCE(album_artist,artist)) artists
                     FROM x WHERE \(key.contains("album_artist") ? artistRankEligibleSQL(key) : "1") AND \(key) IS NOT NULL AND \(key) NOT IN ('','0')
                     GROUP BY 1 ORDER BY SUM(hours) DESC,name LIMIT \(rowLimit)
                 """, bindings)
@@ -4187,7 +4225,7 @@ final class CloudPlayStore {
                 "sparkMonths": sparkMonths,
                 "monthArtists": monthArtists,
                 "songs": songs,
-                "genres": top("genre", 10),
+                "genres": top("genre", 50),
                 "albums": albums,
             ]
             if all {
@@ -4523,16 +4561,6 @@ final class CloudPlayStore {
             return "20\(label.dropFirst(4).prefix(2))-\(label.dropFirst().prefix(2))"
         }
         func label(_ ym: String) -> String { "T\(ym.suffix(2))/\(ym.dropFirst(2).prefix(2))" }
-        func monthEnd(_ ym: String) -> String {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-            let formatter = DateFormatter()
-            formatter.calendar = calendar; formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM-dd"
-            let start = formatter.date(from: "\(ym)-01")!
-            let next = calendar.date(byAdding: .month, value: 1, to: start)!
-            return formatter.string(from: calendar.date(byAdding: .day, value: -1, to: next)!)
-        }
         typealias Point = (period: String, rank: Int, replayed: Bool)
         var points: [String: [Point]] = [:]
         var savedMonths = Set<String>()
@@ -4547,15 +4575,19 @@ final class CloudPlayStore {
         for row in base.played {
             guard let id = row["track_id"] as? String, let ym = row["month"] as? String,
                   ((row["plays"] as? NSNumber)?.intValue ?? 0) > 0,
-                  ym < currentMonth, monthEnd(ym) >= lastfmFrom else { continue }
+                  ym < currentMonth, fastMonthEnd(ym) >= lastfmFrom else { continue }
             if !savedMonths.contains("\(id)\u{1f}\(ym)") { missing.insert(ym) }
         }
-        for ym in missing.sorted() {
-            let ranks = localAllTime(asOf: monthEnd(ym), lastfmFrom: lastfmFrom, mode: "at", limit: 5_000)
-            for row in ranks {
-                guard let id = row["track_id"] as? String, orderedIDs.contains(id),
-                      let rank = (row["rank"] as? NSNumber)?.intValue else { continue }
-                points[id, default: []].append((label(ym), rank, true))
+        if !missing.isEmpty {
+            let cachedRows = localQueue.sync {
+                loadHistoricalMonthRanksOnQueue(
+                    months: missing.sorted(),
+                    focusIDs: orderedIDs,
+                    lastfmFrom: lastfmFrom
+                )
+            }
+            for item in cachedRows {
+                points[item.trackID, default: []].append((label(item.period), item.rank, true))
             }
         }
         let allPeriods = Array(Set(points.values.flatMap { $0.map(\.period) })).sorted { yearMonth($0) < yearMonth($1) }
@@ -4798,12 +4830,16 @@ final class CloudPlayStore {
                   monthEnd(ym) >= lastfmFrom else { continue }
             missingMonths.insert(ym)
         }
-        for ym in missingMonths.sorted() {
-            let chart = localAllTime(asOf: monthEnd(ym), lastfmFrom: lastfmFrom, mode: "at", limit: 10_000, rankOnly: true)
-            for row in chart {
-                guard let id = row["track_id"] as? String, focusSet.contains(id),
-                      let rank = (row["rank"] as? NSNumber)?.intValue else { continue }
-                snapshots.append(["entity_id": id, "period": label(ym), "rank": rank])
+        if !missingMonths.isEmpty {
+            let cachedRows = localQueue.sync {
+                loadHistoricalMonthRanksOnQueue(
+                    months: missingMonths.sorted(),
+                    focusIDs: focusIDs,
+                    lastfmFrom: lastfmFrom
+                )
+            }
+            for item in cachedRows {
+                snapshots.append(["entity_id": item.trackID, "period": label(item.period), "rank": item.rank])
             }
         }
         if asOf == monthEnd(currentMonth) && currentMonth >= "2026-07" {
@@ -4862,30 +4898,21 @@ final class CloudPlayStore {
     }
 
     func localSongDetail(trackID: String, asOf: String, lastfmFrom: String) -> [String: Any]? {
-        let allTime = localAllTime(asOf: asOf, lastfmFrom: lastfmFrom, mode: "at", limit: 10_000)
-        let current = allTime.first { ($0["track_id"] as? String) == trackID }
+        let current = localAllTimeTrack(trackID: trackID, asOf: asOf, lastfmFrom: lastfmFrom, mode: "at")
         let rankHistoryResult = localScopedSongHistory(
             trackIDs: [trackID], months: 10_000, asOf: asOf, lastfmFrom: lastfmFrom
         )
         return localQueue.sync {
             guard sqlite != nil, let track = queryRows("SELECT * FROM tracks WHERE id=?", [trackID]).first else { return nil }
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-            let formatter = DateFormatter()
-            formatter.calendar = calendar; formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM-dd"
             let rawMonths = queryRows("""
                 SELECT substr(play_date,1,7) month,COUNT(*) plays FROM plays
                 WHERE deleted_at IS NULL AND track_id=? AND play_date<=? GROUP BY 1 ORDER BY 1
             """, [trackID, asOf])
             let months = rawMonths.map { source -> [String: Any] in
-                guard let month = source["month"] as? String,
-                      let start = formatter.date(from: month + "-01"),
-                      let next = calendar.date(byAdding: .month, value: 1, to: start),
-                      let end = calendar.date(byAdding: .day, value: -1, to: next) else { return source }
+                guard let month = source["month"] as? String, month.count == 7 else { return source }
                 var row = source
                 row["track_id"] = trackID
-                return withEffectiveMetrics([row], from: month + "-01", to: min(formatter.string(from: end),asOf), grouping: .track).first ?? row
+                return withEffectiveMetrics([row], from: month + "-01", to: min(fastMonthEnd(month), asOf), grouping: .track).first ?? row
             }
             var plays = queryRows("""
                 SELECT MIN(play_date) first,MAX(play_date) last,COUNT(*) logged,
@@ -4955,6 +4982,7 @@ final class CloudPlayStore {
     private struct LocalAffinityDailyRow {
         let trackId: String
         let date: String
+        let dayNum: Int?
         let wPlays: Double
         let nonSleep: Int
         let knownIntent: Int
@@ -4968,7 +4996,28 @@ final class CloudPlayStore {
         let daily: [LocalAffinityDailyRow]
     }
     private var localAffinitySnapshotCache: [String: LocalAffinitySnapshotCacheEntry] = [:]
+    private struct LocalAllTimeAffinityResultCacheEntry {
+        let changes: Int32
+        let dataVersion: Int
+        let result: [String: Any]
+    }
+    private var localAllTimeAffinityResultCache: [String: LocalAllTimeAffinityResultCacheEntry] = [:]
+    private struct LocalAffinityCurrentMonthCacheEntry {
+        let changes: Int32
+        let dataVersion: Int
+        let ranks: [String: (rank: Int, score: Double)]
+    }
+    private var localAffinityCurrentMonthCache: [String: LocalAffinityCurrentMonthCacheEntry] = [:]
+    private var affinityClosedFastStamp: (changes: Int32, dataVersion: Int, endYm: String, lastfmFrom: String, erasSig: String)? = nil
     private var cachedConfirmedEras: [LocalAffinityEraWindow] = []
+
+    private func affinityEraSignature(_ eras: [LocalAffinityEraWindow]) -> String {
+        guard !eras.isEmpty else { return "none" }
+        return eras.sorted { $0.id < $1.id }.map { era in
+            let t10 = era.top10TrackIds.joined(separator: ",")
+            return "\(era.id)|\(era.startDate)|\(era.endDate)|\(era.signatureTrackId ?? "")|\(t10)"
+        }.joined(separator: ";")
+    }
 
     private func parseConfirmedEras(_ erasJson: String?) -> [LocalAffinityEraWindow] {
         guard let erasJson, !erasJson.isEmpty,
@@ -5026,31 +5075,77 @@ final class CloudPlayStore {
         return 3
     }
 
-    private func affinityAddDays(_ isoDate: String, _ delta: Int) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        guard let d = formatter.date(from: String(isoDate.prefix(10))),
-              let next = calendar.date(byAdding: .day, value: delta, to: d) else {
-            return String(isoDate.prefix(10))
+    private func fastParseYMD(_ isoDate: String) -> (y: Int, m: Int, d: Int)? {
+        let bytes = Array(isoDate.utf8)
+        guard bytes.count >= 10, bytes[4] == 45, bytes[7] == 45 else { return nil }
+        @inline(__always) func digit(_ i: Int) -> Int? {
+            let v = Int(bytes[i]) - 48
+            return (v >= 0 && v <= 9) ? v : nil
         }
-        return formatter.string(from: next)
+        guard let y0 = digit(0), let y1 = digit(1), let y2 = digit(2), let y3 = digit(3),
+              let m0 = digit(5), let m1 = digit(6),
+              let d0 = digit(8), let d1 = digit(9) else { return nil }
+        let y = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        let m = m0 * 10 + m1
+        let d = d0 * 10 + d1
+        guard m >= 1 && m <= 12 && d >= 1 && d <= 31 else { return nil }
+        return (y, m, d)
+    }
+
+    private func fastDaysFromCivil(_ yIn: Int, _ m: Int, _ d: Int) -> Int {
+        let y = yIn - (m <= 2 ? 1 : 0)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
+
+    private func fastCivilFromDays(_ zIn: Int) -> (y: Int, m: Int, d: Int) {
+        let z = zIn + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365
+        let y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = mp + (mp < 10 ? 3 : -9)
+        return (y + (m <= 2 ? 1 : 0), m, d)
+    }
+
+    private func fastMonthEnd(_ ym: String) -> String {
+        let bytes = Array(ym.utf8)
+        guard bytes.count >= 7, bytes[4] == 45 else { return ym + "-31" }
+        guard let y = Int(String(ym.prefix(4))), let m = Int(String(ym.dropFirst(5).prefix(2))),
+              m >= 1 && m <= 12 else { return ym + "-31" }
+        let days: Int
+        switch m {
+        case 2:
+            let isLeap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+            days = isLeap ? 29 : 28
+        case 4, 6, 9, 11:
+            days = 30
+        default:
+            days = 31
+        }
+        return String(format: "%04d-%02d-%02d", y, m, days)
+    }
+
+    private func fastMonthEndUnixVN(_ monthEndDate: String) -> Int {
+        guard let (y, m, d) = fastParseYMD(monthEndDate) else { return Int.max }
+        return (fastDaysFromCivil(y, m, d) + 1) * 86_400 - 7 * 3_600
+    }
+
+    private func affinityAddDays(_ isoDate: String, _ delta: Int) -> String {
+        guard let (y, m, d) = fastParseYMD(isoDate) else { return String(isoDate.prefix(10)) }
+        let (ny, nm, nd) = fastCivilFromDays(fastDaysFromCivil(y, m, d) + delta)
+        return String(format: "%04d-%02d-%02d", ny, nm, nd)
     }
 
     private func affinityDayNumber(_ isoDate: String) -> Int? {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        guard let d = formatter.date(from: String(isoDate.prefix(10))) else { return nil }
-        return Int(floor(d.timeIntervalSince1970 / 86_400.0 + 0.5))
+        guard let (y, m, d) = fastParseYMD(isoDate) else { return nil }
+        return fastDaysFromCivil(y, m, d)
     }
 
     private func loadAffinitySnapshotOnQueue(
@@ -5151,9 +5246,11 @@ final class CloudPlayStore {
         let daily: [LocalAffinityDailyRow] = dailyRaw.compactMap { r in
             guard let tid = r["track_id"] as? String, !tid.isEmpty,
                   let dt = r["play_date"] as? String, dt.count >= 10 else { return nil }
+            let dayStr = String(dt.prefix(10))
             return LocalAffinityDailyRow(
                 trackId: tid,
-                date: String(dt.prefix(10)),
+                date: dayStr,
+                dayNum: affinityDayNumber(dayStr),
                 wPlays: (r["weighted_plays"] as? NSNumber)?.doubleValue ?? 0.0,
                 nonSleep: (r["non_sleep_plays"] as? NSNumber)?.intValue ?? 0,
                 knownIntent: (r["known_intent_plays"] as? NSNumber)?.intValue ?? 0,
@@ -5220,6 +5317,7 @@ final class CloudPlayStore {
                 WHERE NOT (o.has_lastfm = 1 AND o.has_native = 0 AND EXISTS (
                   SELECT 1 FROM observed n
                   WHERE n.has_native = 1
+                    AND n.play_date = o.play_date
                     AND ((n.lastfm_uts IS NOT NULL AND n.lastfm_uts = COALESCE(o.lastfm_uts, o.played_at))
                       OR (lower(trim(n.artist)) = lower(trim(o.artist))
                           AND lower(trim(n.title)) = lower(trim(o.title))
@@ -5252,6 +5350,15 @@ final class CloudPlayStore {
         let monthStart = "\(String(asOf.prefix(7)))-01"
         let prevMonthEnd = affinityAddDays(monthStart, -1)
         let eraWindows = parseConfirmedEras(erasJson)
+        let erasSig = affinityEraSignature(eraWindows)
+        let cacheKey = "v3|\(asOf)|\(lastfmFrom)|\(erasSig)"
+        let currentChanges: Int32 = sqlite.map { sqlite3_total_changes($0) } ?? -1
+        let currentDataVersion = scalar("PRAGMA data_version")
+        if let cached = localAllTimeAffinityResultCache[cacheKey],
+           cached.changes == currentChanges,
+           cached.dataVersion == currentDataVersion {
+            return cached.result
+        }
 
         let (tracks, daily) = loadAffinitySnapshotOnQueue(asOf: asOf, lastfmFrom: lastfmFrom)
 
@@ -5334,7 +5441,7 @@ final class CloudPlayStore {
                         let yr = String(ym.prefix(4))
                         agg.yearMonths[yr, default: []].insert(ym)
                     }
-                    if let dNum = affinityDayNumber(r.date) {
+                    if let dNum = r.dayNum {
                         if let prev = agg.lastNonSleepDay, dNum - prev >= 90 {
                             agg.rediscoveryReturns += 1
                         }
@@ -5649,13 +5756,20 @@ final class CloudPlayStore {
             return dict
         }
 
-        return [
+        let response: [String: Any] = [
             "schemaVersion": 3,
             "asOf": asOf,
             "previousAsOf": prevMonthEnd,
             "totalEligible": ranked.count,
             "items": top50,
         ]
+        if localAllTimeAffinityResultCache.count >= 8 {
+            localAllTimeAffinityResultCache.removeAll(keepingCapacity: true)
+        }
+        localAllTimeAffinityResultCache[cacheKey] = LocalAllTimeAffinityResultCacheEntry(
+            changes: currentChanges, dataVersion: currentDataVersion, result: response
+        )
+        return response
     }
 
     func localAffinityHistory(trackID: String, asOf: String, lastfmFrom: String, erasJson: String? = nil) -> [String: Any] {
@@ -5664,234 +5778,440 @@ final class CloudPlayStore {
         }
     }
 
+    private func affinityClosedMonthFingerprintsOnQueue(
+        closedYms: [String],
+        lastfmFrom: String,
+        erasSig: String
+    ) -> [String: String] {
+        guard !closedYms.isEmpty, let lastClosedYm = closedYms.last else { return [:] }
+        let maxClosedDate = fastMonthEnd(lastClosedYm)
+        let trackSig = string("""
+            SELECT
+              (SELECT COUNT(*) FROM tracks) || ':' ||
+              COALESCE((SELECT SUM(
+                COALESCE(plays_to_12_2024,0) + COALESCE(no_rating,0)*100000 + COALESCE(duration_s,0) +
+                CAST(ROUND(COALESCE(rank_weight_override,rank_weight_custom,rank_weight,1)*100) AS INTEGER) +
+                LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(album,'')) + LENGTH(COALESCE(comments,'')) + LENGTH(COALESCE(genre,''))
+              ) FROM tracks), 0)
+        """, []) ?? ""
+        let playBuckets = queryRows("""
+            SELECT substr(play_date,1,7) ym, COUNT(*) cnt,
+                   COALESCE(MAX(modified_at),0) max_mod, COALESCE(MAX(server_id),0) max_sid
+            FROM plays
+            WHERE deleted_at IS NULL AND track_id IS NOT NULL AND play_date <= ?
+            GROUP BY 1
+        """, [maxClosedDate])
+        var playByYm: [String: (cnt: Int, maxMod: Int, maxSid: Int)] = [:]
+        for r in playBuckets {
+            guard let ym = r["ym"] as? String else { continue }
+            playByYm[ym] = (
+                (r["cnt"] as? NSNumber)?.intValue ?? 0,
+                (r["max_mod"] as? NSNumber)?.intValue ?? 0,
+                (r["max_sid"] as? NSNumber)?.intValue ?? 0
+            )
+        }
+        let obsBuckets = queryRows("""
+            SELECT substr(p.play_date,1,7) ym, COUNT(*) cnt, COALESCE(MAX(o.modified_at),0) max_mod
+            FROM plays p JOIN play_observations o ON o.play_id=p.play_id
+            WHERE p.deleted_at IS NULL AND o.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date <= ?
+            GROUP BY 1
+        """, [maxClosedDate])
+        var obsByYm: [String: (cnt: Int, maxMod: Int)] = [:]
+        for r in obsBuckets {
+            guard let ym = r["ym"] as? String else { continue }
+            obsByYm[ym] = (
+                (r["cnt"] as? NSNumber)?.intValue ?? 0,
+                (r["max_mod"] as? NSNumber)?.intValue ?? 0
+            )
+        }
+        let sleepBuckets = queryRows("""
+            SELECT substr(p.play_date,1,7) ym, COUNT(*) cnt,
+                   COALESCE(SUM(CASE WHEN json_extract(s.value,'$.revokedAt') IS NOT NULL THEN 1 ELSE 0 END), 0) rev,
+                   COALESCE(SUM(CASE WHEN json_extract(s.value,'$.mode')='read' THEN 1 ELSE 0 END), 0) rd
+            FROM plays p JOIN settings s ON s.key='sleep-play:v1:'||COALESCE(p.server_id,p.play_id)
+            WHERE p.deleted_at IS NULL AND p.track_id IS NOT NULL AND p.play_date <= ?
+            GROUP BY 1
+        """, [maxClosedDate])
+        var sleepByYm: [String: (cnt: Int, rev: Int, rd: Int)] = [:]
+        for r in sleepBuckets {
+            guard let ym = r["ym"] as? String else { continue }
+            sleepByYm[ym] = (
+                (r["cnt"] as? NSNumber)?.intValue ?? 0,
+                (r["rev"] as? NSNumber)?.intValue ?? 0,
+                (r["rd"] as? NSNumber)?.intValue ?? 0
+            )
+        }
+
+        let allDataYms = Set(playByYm.keys).union(obsByYm.keys).union(sleepByYm.keys).union(closedYms).sorted()
+        var pCnt = 0, pMaxMod = 0, pMaxSid = 0
+        var oCnt = 0, oMaxMod = 0
+        var sCnt = 0, sRev = 0, sRd = 0
+        let closedSet = Set(closedYms)
+        var out: [String: String] = [:]
+        out.reserveCapacity(closedYms.count)
+        for ym in allDataYms {
+            if let p = playByYm[ym] {
+                pCnt += p.cnt
+                if p.maxMod > pMaxMod { pMaxMod = p.maxMod }
+                if p.maxSid > pMaxSid { pMaxSid = p.maxSid }
+            }
+            if let o = obsByYm[ym] {
+                oCnt += o.cnt
+                if o.maxMod > oMaxMod { oMaxMod = o.maxMod }
+            }
+            if let s = sleepByYm[ym] {
+                sCnt += s.cnt; sRev += s.rev; sRd += s.rd
+            }
+            if closedSet.contains(ym) {
+                out[ym] = "hamc-v1|\(lastfmFrom)|\(ym)|\(trackSig)|e=\(erasSig)|p=\(pCnt):\(pMaxMod):\(pMaxSid)|o=\(oCnt):\(oMaxMod)|s=\(sCnt):\(sRev):\(sRd)"
+            }
+        }
+        return out
+    }
+
     private func affinityHistoryOnQueue(trackID: String, asOf: String, lastfmFrom: String, erasJson: String? = nil) -> [String: Any] {
-        guard sqlite != nil, !trackID.isEmpty else {
+        guard let sqlite, !trackID.isEmpty else {
             return ["schemaVersion": 2, "trackId": trackID, "asOf": asOf, "currentRank": NSNull(), "currentScore": NSNull(), "history": []]
         }
         let eraWindows = parseConfirmedEras(erasJson)
-        let (tracks, daily) = loadAffinitySnapshotOnQueue(asOf: asOf, lastfmFrom: lastfmFrom)
-
-        guard let targetMeta = tracks.first(where: { $0.id == trackID }) else {
-            return ["schemaVersion": 2, "trackId": trackID, "asOf": asOf, "currentRank": NSNull(), "currentScore": NSNull(), "history": []]
-        }
-
-        var byYm: [String: [LocalAffinityDailyRow]] = [:]
-        var targetFirstYm: String? = nil
-        for r in daily {
-            let ym = String(r.date.prefix(7))
-            if r.trackId == trackID, (targetFirstYm == nil || ym < targetFirstYm!) {
-                targetFirstYm = ym
-            }
-            byYm[ym, default: []].append(r)
-        }
-
+        let erasSig = affinityEraSignature(eraWindows)
         let endYm = String(asOf.prefix(7))
         let ey = Int(endYm.prefix(4)) ?? 2026
         let em = Int(endYm.suffix(2)) ?? 12
+
         var allYms: [String] = []
+        var closedEvalYms: [String] = []
         var y = 2024, m = 5
         while y < ey || (y == ey && m <= em) {
-            allYms.append(String(format: "%04d-%02d", y, m))
+            let ym = String(format: "%04d-%02d", y, m)
+            allYms.append(ym)
+            if ym >= "2024-12" && ym < endYm { closedEvalYms.append(ym) }
             m += 1
             if m > 12 { m = 1; y += 1 }
         }
 
-        let evalStartYm: String
-        if targetMeta.baseline > 0 {
-            evalStartYm = "2024-12"
-        } else if let tf = targetFirstYm, tf > "2024-12" {
-            evalStartYm = tf
-        } else {
-            evalStartYm = "2024-12"
-        }
+        let currentChanges = sqlite3_total_changes(sqlite)
+        let currentDataVersion = scalar("PRAGMA data_version")
+        let curCacheKey = "v2|\(asOf)|\(lastfmFrom)|\(erasSig)"
 
-        struct RunningAgg {
-            var weightedSince: Double = 0
-            var monthWeighted: [Int: Double] = [:]
-            var top1: Double = 0
-            var top2: Double = 0
-            var top3: Double = 0
-            var activeMonths: Int = 0
-            var firstYmIdx: Int = -1
-            var lastYmIdx: Int = -1
-            var curConsec: Int = 0
-            var maxConsec: Int = 0
-            var yearMonths: [String: Int] = [:]
-            var lastNonSleepDay: Int? = nil
-            var rediscoveryReturns: Int = 0
-            var intentPlays: Int = 0
-            var intentDays: Int = 0
-            var intentMonths: Int = 0
-            var lastIntentYm: String = ""
-            var knownIntentPlays: Int = 0
-            var eraPlays: [String: (plays: Int, days: Int)] = [:]
-        }
+        var staleClosedYms: Set<String> = []
+        var expectedClosedFps: [String: String] = [:]
+        let closedAlreadyVerified = affinityClosedFastStamp.map {
+            $0.changes == currentChanges && $0.dataVersion == currentDataVersion &&
+            $0.endYm == endYm && $0.lastfmFrom == lastfmFrom && $0.erasSig == erasSig
+        } ?? false
 
-        var running: [String: RunningAgg] = [:]
-        running.reserveCapacity(tracks.count)
-        var history: [[String: Any]] = []
-        func round1(_ v: Double) -> Double { floor(v * 10.0 + 0.5) / 10.0 }
-        func clamp01(_ v: Double) -> Double { v < 0 ? 0 : (v > 1 ? 1 : v) }
-        let logPlayCap = log1p(150.0)
-        let logMinCap = log1p(900.0)
-        let logPeakCap = log1p(60.0)
-        let logIntentPlayCap = log1p(30.0)
-
-        for ym in allYms {
-            let yr = Int(ym.prefix(4)) ?? 2024
-            let mo = Int(ym.suffix(2)) ?? 1
-            let idx = yr * 12 + (mo - 1)
-            let yearStr = String(ym.prefix(4))
-            let monthEnd = ym == endYm ? asOf : "\(ym)-31"
-            let refDay = affinityDayNumber(ym == endYm ? asOf : "\(ym)-28")
-
-            if let bucket = byYm[ym] {
-                var monthWeightedDelta: [String: Double] = [:]
-                var monthHasNonSleep: Set<String> = []
-                for row in bucket {
-                    var agg = running[row.trackId] ?? RunningAgg()
-                    if row.wPlays > 0 {
-                        monthWeightedDelta[row.trackId, default: 0] += row.wPlays
-                        if row.date >= lastfmFrom { agg.weightedSince += row.wPlays }
-                    }
-                    if row.nonSleep > 0 {
-                        monthHasNonSleep.insert(row.trackId)
-                        if let dNum = affinityDayNumber(row.date) {
-                            if let prev = agg.lastNonSleepDay, dNum - prev >= 90 {
-                                agg.rediscoveryReturns += 1
-                            }
-                            agg.lastNonSleepDay = dNum
-                        }
-                        for era in eraWindows {
-                            if row.date >= era.startDate && row.date <= era.endDate {
-                                var ep = agg.eraPlays[era.id] ?? (0, 0)
-                                ep.plays += row.nonSleep
-                                ep.days += 1
-                                agg.eraPlays[era.id] = ep
-                            }
-                        }
-                    }
-                    if row.knownIntent > 0 { agg.knownIntentPlays += row.knownIntent }
-                    if row.intent > 0 {
-                        agg.intentPlays += row.intent
-                        agg.intentDays += 1
-                        if agg.lastIntentYm != ym {
-                            agg.intentMonths += 1
-                            agg.lastIntentYm = ym
-                        }
-                    }
-                    running[row.trackId] = agg
-                }
-
-                for (tid, wSum) in monthWeightedDelta {
-                    var agg = running[tid]!
-                    agg.monthWeighted[idx] = wSum
-                    if wSum >= agg.top1 { agg.top3 = agg.top2; agg.top2 = agg.top1; agg.top1 = wSum }
-                    else if wSum >= agg.top2 { agg.top3 = agg.top2; agg.top2 = wSum }
-                    else if wSum > agg.top3 { agg.top3 = wSum }
-                    running[tid] = agg
-                }
-                for tid in monthHasNonSleep {
-                    var agg = running[tid]!
-                    agg.activeMonths += 1
-                    if agg.firstYmIdx < 0 { agg.firstYmIdx = idx }
-                    if agg.lastYmIdx >= 0 && idx == agg.lastYmIdx + 1 { agg.curConsec += 1 }
-                    else { agg.curConsec = 1 }
-                    if agg.curConsec > agg.maxConsec { agg.maxConsec = agg.curConsec }
-                    agg.lastYmIdx = idx
-                    agg.yearMonths[yearStr, default: 0] += 1
-                    running[tid] = agg
+        if !closedAlreadyVerified && !closedEvalYms.isEmpty {
+            expectedClosedFps = affinityClosedMonthFingerprintsOnQueue(
+                closedYms: closedEvalYms, lastfmFrom: lastfmFrom, erasSig: erasSig
+            )
+            let metaRows = queryRows("SELECT period, fingerprint FROM historical_affinity_month_meta")
+            var metaByYm: [String: String] = [:]
+            for r in metaRows {
+                if let p = r["period"] as? String, let fp = r["fingerprint"] as? String {
+                    metaByYm[p] = fp
                 }
             }
+            for ym in closedEvalYms {
+                if metaByYm[ym] != expectedClosedFps[ym] {
+                    staleClosedYms.insert(ym)
+                }
+            }
+            if staleClosedYms.isEmpty {
+                affinityClosedFastStamp = (currentChanges, currentDataVersion, endYm, lastfmFrom, erasSig)
+            }
+        }
 
-            if ym < evalStartYm { continue }
+        let cachedCurrentMonth = localAffinityCurrentMonthCache[curCacheKey].flatMap { entry in
+            (entry.changes == currentChanges && entry.dataVersion == currentDataVersion) ? entry.ranks : nil
+        }
+        let needCurrentMonth = (endYm >= "2024-12") && (cachedCurrentMonth == nil)
 
-            let eligibleEras = eraWindows.filter { $0.startDate <= monthEnd }
-            var top10CountByTrack: [String: Int] = [:]
-            var sigTracks: Set<String> = []
-            for era in eligibleEras {
-                for tid in era.top10TrackIds { top10CountByTrack[tid, default: 0] += 1 }
-                if let sig = era.signatureTrackId, !sig.isEmpty { sigTracks.insert(sig) }
+        var currentMonthRanks: [String: (rank: Int, score: Double)] = cachedCurrentMonth ?? [:]
+
+        if !staleClosedYms.isEmpty || needCurrentMonth {
+            let (tracks, daily) = loadAffinitySnapshotOnQueue(asOf: asOf, lastfmFrom: lastfmFrom)
+            var byYm: [String: [LocalAffinityDailyRow]] = [:]
+            for r in daily {
+                byYm[String(r.date.prefix(7)), default: []].append(r)
             }
 
-            var refSum = 0.0
-            var refCount = 0
-            for t in tracks {
-                let agg = running[t.id]
-                let effPlays = t.baseline + (agg?.weightedSince ?? 0)
-                if effPlays < 5.0 { continue }
-                let cov = clamp01(Double(agg?.knownIntentPlays ?? 0) / effPlays)
-                if cov >= 0.5 {
-                    let obs =
+            struct RunningAgg {
+                var weightedSince: Double = 0
+                var monthWeighted: [Int: Double] = [:]
+                var top1: Double = 0
+                var top2: Double = 0
+                var top3: Double = 0
+                var activeMonths: Int = 0
+                var firstYmIdx: Int = -1
+                var lastYmIdx: Int = -1
+                var curConsec: Int = 0
+                var maxConsec: Int = 0
+                var yearMonths: [String: Int] = [:]
+                var lastNonSleepDay: Int? = nil
+                var rediscoveryReturns: Int = 0
+                var intentPlays: Int = 0
+                var intentDays: Int = 0
+                var intentMonths: Int = 0
+                var lastIntentYm: String = ""
+                var knownIntentPlays: Int = 0
+                var eraPlays: [String: (plays: Int, days: Int)] = [:]
+            }
+
+            var running: [String: RunningAgg] = [:]
+            running.reserveCapacity(tracks.count)
+            func round1(_ v: Double) -> Double { floor(v * 10.0 + 0.5) / 10.0 }
+            func clamp01(_ v: Double) -> Double { v < 0 ? 0 : (v > 1 ? 1 : v) }
+            let logPlayCap = log1p(150.0)
+            let logMinCap = log1p(900.0)
+            let logPeakCap = log1p(60.0)
+            let logIntentPlayCap = log1p(30.0)
+
+            var computedClosedMonths: [(ym: String, rows: [(trackId: String, rank: Int, score: Double)])] = []
+
+            for ym in allYms {
+                let yr = Int(ym.prefix(4)) ?? 2024
+                let mo = Int(ym.suffix(2)) ?? 1
+                let idx = yr * 12 + (mo - 1)
+                let yearStr = String(ym.prefix(4))
+
+                if let bucket = byYm[ym] {
+                    var monthWeightedDelta: [String: Double] = [:]
+                    var monthHasNonSleep: Set<String> = []
+                    for row in bucket {
+                        var agg = running[row.trackId] ?? RunningAgg()
+                        if row.wPlays > 0 {
+                            monthWeightedDelta[row.trackId, default: 0] += row.wPlays
+                            if row.date >= lastfmFrom { agg.weightedSince += row.wPlays }
+                        }
+                        if row.nonSleep > 0 {
+                            monthHasNonSleep.insert(row.trackId)
+                            if let dNum = row.dayNum {
+                                if let prev = agg.lastNonSleepDay, dNum - prev >= 90 {
+                                    agg.rediscoveryReturns += 1
+                                }
+                                agg.lastNonSleepDay = dNum
+                            }
+                            for era in eraWindows {
+                                if row.date >= era.startDate && row.date <= era.endDate {
+                                    var ep = agg.eraPlays[era.id] ?? (0, 0)
+                                    ep.plays += row.nonSleep
+                                    ep.days += 1
+                                    agg.eraPlays[era.id] = ep
+                                }
+                            }
+                        }
+                        if row.knownIntent > 0 { agg.knownIntentPlays += row.knownIntent }
+                        if row.intent > 0 {
+                            agg.intentPlays += row.intent
+                            agg.intentDays += 1
+                            if agg.lastIntentYm != ym {
+                                agg.intentMonths += 1
+                                agg.lastIntentYm = ym
+                            }
+                        }
+                        running[row.trackId] = agg
+                    }
+
+                    for (tid, wSum) in monthWeightedDelta {
+                        var agg = running[tid]!
+                        agg.monthWeighted[idx] = wSum
+                        if wSum >= agg.top1 { agg.top3 = agg.top2; agg.top2 = agg.top1; agg.top1 = wSum }
+                        else if wSum >= agg.top2 { agg.top3 = agg.top2; agg.top2 = wSum }
+                        else if wSum > agg.top3 { agg.top3 = wSum }
+                        running[tid] = agg
+                    }
+                    for tid in monthHasNonSleep {
+                        var agg = running[tid]!
+                        agg.activeMonths += 1
+                        if agg.firstYmIdx < 0 { agg.firstYmIdx = idx }
+                        if agg.lastYmIdx >= 0 && idx == agg.lastYmIdx + 1 { agg.curConsec += 1 }
+                        else { agg.curConsec = 1 }
+                        if agg.curConsec > agg.maxConsec { agg.maxConsec = agg.curConsec }
+                        agg.lastYmIdx = idx
+                        agg.yearMonths[yearStr, default: 0] += 1
+                        running[tid] = agg
+                    }
+                }
+
+                let isStaleClosed = staleClosedYms.contains(ym)
+                let isTargetCurrent = (ym == endYm) && needCurrentMonth
+                if !isStaleClosed && !isTargetCurrent { continue }
+
+                let monthEnd = ym == endYm ? asOf : "\(ym)-31"
+                let refDay = affinityDayNumber(ym == endYm ? asOf : "\(ym)-28")
+                let eligibleEras = eraWindows.filter { $0.startDate <= monthEnd }
+                var top10CountByTrack: [String: Int] = [:]
+                var sigTracks: Set<String> = []
+                for era in eligibleEras {
+                    for tid in era.top10TrackIds { top10CountByTrack[tid, default: 0] += 1 }
+                    if let sig = era.signatureTrackId, !sig.isEmpty { sigTracks.insert(sig) }
+                }
+
+                var refSum = 0.0
+                var refCount = 0
+                for t in tracks {
+                    let agg = running[t.id]
+                    let effPlays = t.baseline + (agg?.weightedSince ?? 0)
+                    if effPlays < 5.0 { continue }
+                    let cov = clamp01(Double(agg?.knownIntentPlays ?? 0) / effPlays)
+                    if cov >= 0.5 {
+                        let obs =
+                            3.0 * clamp01(log1p(Double(agg?.intentPlays ?? 0)) / logIntentPlayCap) +
+                            3.0 * clamp01(Double(agg?.intentDays ?? 0) / 20.0) +
+                            4.0 * clamp01(Double(agg?.intentMonths ?? 0) / 12.0)
+                        refSum += obs
+                        refCount += 1
+                    }
+                }
+                let refIntent = refCount >= 5 ? (refSum / Double(refCount)) : 3.5
+
+                var scored: [(id: String, score: Double, effPlays: Double, effHours: Double)] = []
+                scored.reserveCapacity(tracks.count)
+                for t in tracks {
+                    let agg = running[t.id]
+                    let effPlays = t.baseline + (agg?.weightedSince ?? 0)
+                    if effPlays < 5.0 { continue }
+                    let effHours = (effPlays * t.durationS) / 3600.0
+                    let playScore = clamp01(log1p(effPlays) / logPlayCap)
+                    let timeScore = clamp01(log1p(effHours * 60.0) / logMinCap)
+                    let accContrib = round1(clamp01(0.7 * max(playScore, timeScore) + 0.3 * min(playScore, timeScore)) * 30.0)
+                    let lonContrib = round1(affinityLongevityPts(Double(agg?.activeMonths ?? 0) + t.baselineMonthCredit))
+                    let wPeak = agg.map { 0.5 * $0.top1 + 0.3 * $0.top2 + 0.2 * $0.top3 } ?? 0.0
+                    let peakContrib = round1(clamp01(log1p(max(wPeak, t.baselinePeak)) / logPeakCap) * 10.0)
+
+                    let rawSpan = (agg != nil && agg!.firstYmIdx >= 0) ? max(0, agg!.lastYmIdx - agg!.firstYmIdx) : 0
+                    var qYears = t.baselineYearCredit
+                    if let ymMap = agg?.yearMonths {
+                        for c in ymMap.values where c >= 3 { qYears += 1 }
+                    }
+                    let redPts = (agg?.maxConsec ?? 0) >= 12 ? 2.0 : Double(min(2, agg?.rediscoveryReturns ?? 0))
+                    let loyaltyContrib = round1(min(10.0, affinitySpanPts(Double(rawSpan) + t.baselineMonthCredit) + affinityActiveYearsPts(qYears) + redPts))
+
+                    let cov = clamp01(Double(agg?.knownIntentPlays ?? 0) / effPlays)
+                    let obsIntent =
                         3.0 * clamp01(log1p(Double(agg?.intentPlays ?? 0)) / logIntentPlayCap) +
                         3.0 * clamp01(Double(agg?.intentDays ?? 0) / 20.0) +
                         4.0 * clamp01(Double(agg?.intentMonths ?? 0) / 12.0)
-                    refSum += obs
-                    refCount += 1
-                }
-            }
-            let refIntent = refCount >= 5 ? (refSum / Double(refCount)) : 3.5
+                    let intentContrib = round1(cov * obsIntent + (1.0 - cov) * refIntent)
 
-            func scoreOf(_ t: LocalAffinityTrackRow) -> (score: Double, effPlays: Double, effHours: Double)? {
-                let agg = running[t.id]
-                let effPlays = t.baseline + (agg?.weightedSince ?? 0)
-                if effPlays < 5.0 { return nil }
-                let effHours = (effPlays * t.durationS) / 3600.0
-                let playScore = clamp01(log1p(effPlays) / logPlayCap)
-                let timeScore = clamp01(log1p(effHours * 60.0) / logMinCap)
-                let accContrib = round1(clamp01(0.7 * max(playScore, timeScore) + 0.3 * min(playScore, timeScore)) * 30.0)
-                let lonContrib = round1(affinityLongevityPts(Double(agg?.activeMonths ?? 0) + t.baselineMonthCredit))
-                let wPeak = agg.map { 0.5 * $0.top1 + 0.3 * $0.top2 + 0.2 * $0.top3 } ?? 0.0
-                let peakContrib = round1(clamp01(log1p(max(wPeak, t.baselinePeak)) / logPeakCap) * 10.0)
-
-                let rawSpan = (agg != nil && agg!.firstYmIdx >= 0) ? max(0, agg!.lastYmIdx - agg!.firstYmIdx) : 0
-                var qYears = t.baselineYearCredit
-                if let ymMap = agg?.yearMonths {
-                    for c in ymMap.values where c >= 3 { qYears += 1 }
-                }
-                let redPts = (agg?.maxConsec ?? 0) >= 12 ? 2.0 : Double(min(2, agg?.rediscoveryReturns ?? 0))
-                let loyaltyContrib = round1(min(10.0, affinitySpanPts(Double(rawSpan) + t.baselineMonthCredit) + affinityActiveYearsPts(qYears) + redPts))
-
-                let cov = clamp01(Double(agg?.knownIntentPlays ?? 0) / effPlays)
-                let obsIntent =
-                    3.0 * clamp01(log1p(Double(agg?.intentPlays ?? 0)) / logIntentPlayCap) +
-                    3.0 * clamp01(Double(agg?.intentDays ?? 0) / 20.0) +
-                    4.0 * clamp01(Double(agg?.intentMonths ?? 0) / 12.0)
-                let intentContrib = round1(cov * obsIntent + (1.0 - cov) * refIntent)
-
-                var activeEraCount = 0
-                if let epMap = agg?.eraPlays {
-                    for era in eligibleEras {
-                        if let ep = epMap[era.id], ep.plays >= 3 && ep.days >= 2 { activeEraCount += 1 }
+                    var activeEraCount = 0
+                    if let epMap = agg?.eraPlays {
+                        for era in eligibleEras {
+                            if let ep = epMap[era.id], ep.plays >= 3 && ep.days >= 2 { activeEraCount += 1 }
+                        }
                     }
+                    let eraContrib = round1(
+                        7.0 * clamp01(Double(activeEraCount) / 8.0) +
+                        2.0 * clamp01(Double(top10CountByTrack[t.id] ?? 0) / 3.0) +
+                        (sigTracks.contains(t.id) ? 1.0 : 0.0)
+                    )
+
+                    let plays90d = agg.map { ($0.monthWeighted[idx] ?? 0) + ($0.monthWeighted[idx - 1] ?? 0) + ($0.monthWeighted[idx - 2] ?? 0) } ?? 0.0
+                    let daysSince = (agg?.lastNonSleepDay != nil && refDay != nil) ? max(0, refDay! - agg!.lastNonSleepDay!) : 9999
+                    let pulseContrib = round1(clamp01(0.6 * clamp01(plays90d / 12.0) + 0.4 * exp(-Double(daysSince) / 90.0) * clamp01(plays90d / 3.0)) * 5.0)
+
+                    let raw = accContrib + lonContrib + peakContrib + loyaltyContrib + intentContrib + eraContrib + pulseContrib
+                    let finalScore = round1(max(0.0, min(100.0, raw * t.affinityMul)))
+                    scored.append((t.id, finalScore, effPlays, effHours))
                 }
-                let eraContrib = round1(
-                    7.0 * clamp01(Double(activeEraCount) / 8.0) +
-                    2.0 * clamp01(Double(top10CountByTrack[t.id] ?? 0) / 3.0) +
-                    (sigTracks.contains(t.id) ? 1.0 : 0.0)
+
+                scored.sort { a, b in
+                    if a.score != b.score { return a.score > b.score }
+                    if a.effPlays != b.effPlays { return a.effPlays > b.effPlays }
+                    if a.effHours != b.effHours { return a.effHours > b.effHours }
+                    return a.id < b.id
+                }
+
+                if isStaleClosed {
+                    var rows: [(trackId: String, rank: Int, score: Double)] = []
+                    rows.reserveCapacity(scored.count)
+                    for (i, item) in scored.enumerated() {
+                        rows.append((item.id, i + 1, item.score))
+                    }
+                    computedClosedMonths.append((ym, rows))
+                }
+                if isTargetCurrent {
+                    var map: [String: (rank: Int, score: Double)] = [:]
+                    map.reserveCapacity(scored.count)
+                    for (i, item) in scored.enumerated() {
+                        map[item.id] = (i + 1, item.score)
+                    }
+                    currentMonthRanks = map
+                }
+            }
+
+            if !computedClosedMonths.isEmpty {
+                let nowSec = Int64(Date().timeIntervalSince1970)
+                let saved = checkedLocalTransaction {
+                    var delStmt: OpaquePointer?
+                    var insStmt: OpaquePointer?
+                    var metaStmt: OpaquePointer?
+                    defer {
+                        sqlite3_finalize(delStmt)
+                        sqlite3_finalize(insStmt)
+                        sqlite3_finalize(metaStmt)
+                    }
+                    guard sqlite3_prepare_v2(sqlite, "DELETE FROM historical_affinity_month_cache WHERE period=?1", -1, &delStmt, nil) == SQLITE_OK,
+                          sqlite3_prepare_v2(sqlite, "INSERT INTO historical_affinity_month_cache (period,track_id,rank,score) VALUES (?1,?2,?3,?4)", -1, &insStmt, nil) == SQLITE_OK,
+                          sqlite3_prepare_v2(sqlite, "INSERT OR REPLACE INTO historical_affinity_month_meta (period,fingerprint,row_count,rebuilt_at) VALUES (?1,?2,?3,?4)", -1, &metaStmt, nil) == SQLITE_OK else {
+                        return false
+                    }
+                    for entry in computedClosedMonths {
+                        sqlite3_reset(delStmt); sqlite3_clear_bindings(delStmt)
+                        bind(entry.ym, at: 1, to: delStmt)
+                        guard sqlite3_step(delStmt) == SQLITE_DONE else { return false }
+                        for r in entry.rows {
+                            sqlite3_reset(insStmt); sqlite3_clear_bindings(insStmt)
+                            bind(entry.ym, at: 1, to: insStmt)
+                            bind(r.trackId, at: 2, to: insStmt)
+                            sqlite3_bind_int(insStmt, 3, Int32(r.rank))
+                            sqlite3_bind_double(insStmt, 4, r.score)
+                            guard sqlite3_step(insStmt) == SQLITE_DONE else { return false }
+                        }
+                        sqlite3_reset(metaStmt); sqlite3_clear_bindings(metaStmt)
+                        bind(entry.ym, at: 1, to: metaStmt)
+                        bind(expectedClosedFps[entry.ym] ?? "", at: 2, to: metaStmt)
+                        sqlite3_bind_int(metaStmt, 3, Int32(entry.rows.count))
+                        sqlite3_bind_int64(metaStmt, 4, nowSec)
+                        guard sqlite3_step(metaStmt) == SQLITE_DONE else { return false }
+                    }
+                    return true
+                }
+                if saved {
+                    affinityClosedFastStamp = (sqlite3_total_changes(sqlite), scalar("PRAGMA data_version"), endYm, lastfmFrom, erasSig)
+                }
+            }
+
+            if needCurrentMonth {
+                let postChanges = sqlite3_total_changes(sqlite)
+                let postDataVersion = scalar("PRAGMA data_version")
+                if localAffinityCurrentMonthCache.count >= 8 {
+                    localAffinityCurrentMonthCache.removeAll(keepingCapacity: true)
+                }
+                localAffinityCurrentMonthCache[curCacheKey] = LocalAffinityCurrentMonthCacheEntry(
+                    changes: postChanges, dataVersion: postDataVersion, ranks: currentMonthRanks
                 )
-
-                let plays90d = agg.map { ($0.monthWeighted[idx] ?? 0) + ($0.monthWeighted[idx - 1] ?? 0) + ($0.monthWeighted[idx - 2] ?? 0) } ?? 0.0
-                let daysSince = (agg?.lastNonSleepDay != nil && refDay != nil) ? max(0, refDay! - agg!.lastNonSleepDay!) : 9999
-                let pulseContrib = round1(clamp01(0.6 * clamp01(plays90d / 12.0) + 0.4 * exp(-Double(daysSince) / 90.0) * clamp01(plays90d / 3.0)) * 5.0)
-
-                let raw = accContrib + lonContrib + peakContrib + loyaltyContrib + intentContrib + eraContrib + pulseContrib
-                return (round1(max(0.0, min(100.0, raw * t.affinityMul))), effPlays, effHours)
             }
+        }
 
-            guard let targetRes = scoreOf(targetMeta) else { continue }
-            var higher = 0
-            for t in tracks where t.id != trackID {
-                guard let s = scoreOf(t) else { continue }
-                if s.score > targetRes.score ||
-                    (s.score == targetRes.score &&
-                        (s.effPlays > targetRes.effPlays ||
-                            (s.effPlays == targetRes.effPlays &&
-                                (s.effHours > targetRes.effHours || (s.effHours == targetRes.effHours && t.id < trackID))))) {
-                    higher += 1
-                }
+        var history: [[String: Any]] = []
+        if !closedEvalYms.isEmpty {
+            let rows = queryRows("""
+                SELECT period, rank, score FROM historical_affinity_month_cache
+                WHERE track_id = ? AND period >= '2024-12' AND period < ?
+                ORDER BY period ASC
+            """, [trackID, endYm])
+            history.reserveCapacity(rows.count + 1)
+            for r in rows {
+                guard let period = r["period"] as? String,
+                      let rank = (r["rank"] as? NSNumber)?.intValue,
+                      let score = (r["score"] as? NSNumber)?.doubleValue else { continue }
+                history.append(["period": period, "rank": rank, "score": score])
             }
-            history.append(["period": ym, "rank": higher + 1, "score": targetRes.score])
+        }
+        if let cur = currentMonthRanks[trackID] {
+            history.append(["period": endYm, "rank": cur.rank, "score": cur.score])
         }
 
         let latest = history.last
@@ -8483,6 +8803,215 @@ final class CloudPlayStore {
         execute("COMMIT")
         rankingSnapshotFastStamp[mode] = (sqlite3_total_changes(sqlite), scalar("PRAGMA data_version"), asOf, lastfmFrom)
         return true
+    }
+
+    private var historicalMonthFastStamp: [String: (changes: Int32, dataVersion: Int, lastfmFrom: String)] = [:]
+
+    private func historicalMonthStructuralFingerprintOnQueue(lastfmFrom: String) -> String {
+        guard let sqlite else { return "" }
+        let sql = """
+            SELECT
+              COALESCE((SELECT GROUP_CONCAT(rule_type || '=' || enabled, ',') FROM (SELECT rule_type, enabled FROM bonus_rule_settings ORDER BY rule_type)), '') || ':' ||
+              (SELECT COUNT(*) FROM tracks) || ':' ||
+              COALESCE((SELECT SUM(
+                COALESCE(plays_to_12_2024,0) + COALESCE(no_rating,0)*100000 + COALESCE(duration_s,0) +
+                CAST(ROUND(COALESCE(rank_weight_override,rank_weight_custom,rank_weight,1)*100) AS INTEGER) +
+                LENGTH(COALESCE(stop_rating_at,'')) + LENGTH(COALESCE(comments,'')) +
+                LENGTH(COALESCE(genre,'')) + LENGTH(COALESCE(title,'')) + LENGTH(COALESCE(album,''))
+              ) FROM tracks), 0) || ':' ||
+              COALESCE((SELECT value FROM settings WHERE key='all_time_ranking_formula_v1'), '') || ':' ||
+              COALESCE((SELECT value FROM settings WHERE key='inactivity_enabled_v1'), '') || ':' ||
+              COALESCE((SELECT value FROM settings WHERE key='sleep_enabled_v1'), '') || ':' ||
+              (SELECT COUNT(*) FROM settings WHERE key GLOB 'inactivity-revoke:v1:*') || ':' ||
+              (SELECT COUNT(*) FROM settings WHERE key GLOB 'inactivity-revoke:v1:*' AND json_extract(value,'$.revokedAt') IS NOT NULL)
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(sqlite, sql, -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_step(stmt) == SQLITE_ROW,
+              let fp = text(stmt, 0) else { return "" }
+        return "hmrc-v1|\(lastfmFrom)|\(fp)"
+    }
+
+    private func historicalMonthFingerprintOnQueue(ym: String, monthEndDate: String, baseFp: String) -> String {
+        guard let sqlite else { return "" }
+        let monthEndUnix = fastMonthEndUnixVN(monthEndDate)
+        let sql = """
+            SELECT
+              (SELECT COUNT(*) FROM plays WHERE deleted_at IS NULL AND play_date <= ?1) || ':' ||
+              COALESCE((SELECT MAX(modified_at) FROM plays WHERE deleted_at IS NULL AND play_date <= ?1), 0) || ':' ||
+              COALESCE((SELECT MAX(server_id) FROM plays WHERE deleted_at IS NULL AND play_date <= ?1), 0) || ':' ||
+              (SELECT COUNT(*) FROM play_events WHERE sleep_context IS NOT NULL AND completed_at <= ?2) || ':' ||
+              (SELECT COUNT(*) FROM bonus_events WHERE revoked_at IS NULL AND award_local_date <= ?1) || ':' ||
+              COALESCE((SELECT SUM(bonus_milli_plays) FROM bonus_events WHERE revoked_at IS NULL AND award_local_date <= ?1), 0) || ':' ||
+              (SELECT COUNT(*) FROM plays p JOIN settings s ON s.key='sleep-play:v1:'||p.server_id WHERE p.deleted_at IS NULL AND p.play_date <= ?1) || ':' ||
+              (SELECT COUNT(*) FROM plays p JOIN settings s ON s.key='sleep-play:v1:'||p.server_id WHERE p.deleted_at IS NULL AND p.play_date <= ?1 AND json_extract(s.value,'$.revokedAt') IS NOT NULL)
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(sqlite, sql, -1, &stmt, nil) == SQLITE_OK else { return "" }
+        bind(monthEndDate, at: 1, to: stmt)
+        sqlite3_bind_int64(stmt, 2, Int64(monthEndUnix))
+        guard sqlite3_step(stmt) == SQLITE_ROW, let periodFp = text(stmt, 0) else { return "" }
+        return "\(baseFp)|\(ym)|\(periodFp)"
+    }
+
+    private func loadHistoricalMonthRanksOnQueue(
+        months: [String],
+        focusIDs: [String],
+        lastfmFrom: String
+    ) -> [(period: String, trackID: String, rank: Int)] {
+        guard let sqlite, !months.isEmpty, !focusIDs.isEmpty else { return [] }
+        let uniqueMonths = Array(Set(months)).sorted()
+        let currentChanges = sqlite3_total_changes(sqlite)
+        let currentDataVersion = scalar("PRAGMA data_version")
+
+        let monthsNeedingCheck = uniqueMonths.filter { ym in
+            guard let stamp = historicalMonthFastStamp[ym] else { return true }
+            return !(stamp.changes == currentChanges && stamp.dataVersion == currentDataVersion && stamp.lastfmFrom == lastfmFrom)
+        }
+
+        if !monthsNeedingCheck.isEmpty {
+            let baseFp = historicalMonthStructuralFingerprintOnQueue(lastfmFrom: lastfmFrom)
+            let placeholders = monthsNeedingCheck.map { _ in "?" }.joined(separator: ",")
+            let metaRows = queryRows(
+                "SELECT period, fingerprint FROM historical_month_rank_meta WHERE period IN (\(placeholders))",
+                monthsNeedingCheck
+            )
+            var metaByYm: [String: String] = [:]
+            for r in metaRows {
+                if let p = r["period"] as? String, let fp = r["fingerprint"] as? String {
+                    metaByYm[p] = fp
+                }
+            }
+
+            var staleMonths: [(ym: String, monthEndDate: String, fp: String)] = []
+            for ym in monthsNeedingCheck {
+                let endDate = fastMonthEnd(ym)
+                let fp = historicalMonthFingerprintOnQueue(ym: ym, monthEndDate: endDate, baseFp: baseFp)
+                if !fp.isEmpty && metaByYm[ym] == fp {
+                    historicalMonthFastStamp[ym] = (currentChanges, currentDataVersion, lastfmFrom)
+                } else {
+                    staleMonths.append((ym, endDate, fp))
+                }
+            }
+
+            if !staleMonths.isEmpty {
+                let formula = allTimeFormula()
+                let cteSql = allTimeRankingCTE(mode: "at", formula: formula)
+                if let selectRange = cteSql.range(of: "SELECT ROW_NUMBER()", options: .backwards) {
+                    let withClause = String(cteSql[..<selectRange.lowerBound])
+                    let insertSql = """
+                        \(withClause)
+                        INSERT INTO historical_month_rank_cache (period, track_id, rank)
+                        SELECT ?3, id, ROW_NUMBER() OVER(ORDER BY score DESC,rank_ts_log DESC,pc DESC,dur DESC)
+                        FROM scored WHERE excluded=0
+                    """
+                    let nowSec = Int64(Date().timeIntervalSince1970)
+                    for item in staleMonths {
+                        let ok = checkedLocalTransaction {
+                            var delStmt: OpaquePointer?
+                            var insStmt: OpaquePointer?
+                            var metaStmt: OpaquePointer?
+                            defer {
+                                sqlite3_finalize(delStmt)
+                                sqlite3_finalize(insStmt)
+                                sqlite3_finalize(metaStmt)
+                            }
+                            guard sqlite3_prepare_v2(sqlite, "DELETE FROM historical_month_rank_cache WHERE period=?1", -1, &delStmt, nil) == SQLITE_OK else {
+                                return false
+                            }
+                            bind(item.ym, at: 1, to: delStmt)
+                            guard sqlite3_step(delStmt) == SQLITE_DONE else { return false }
+
+                            guard sqlite3_prepare_v2(sqlite, insertSql, -1, &insStmt, nil) == SQLITE_OK else {
+                                return false
+                            }
+                            bind(item.monthEndDate, at: 1, to: insStmt)
+                            bind(lastfmFrom, at: 2, to: insStmt)
+                            bind(item.ym, at: 3, to: insStmt)
+                            guard sqlite3_step(insStmt) == SQLITE_DONE else { return false }
+
+                            let metaSql = """
+                                INSERT OR REPLACE INTO historical_month_rank_meta (period,fingerprint,row_count,rebuilt_at)
+                                VALUES (?1,?2,(SELECT COUNT(*) FROM historical_month_rank_cache WHERE period=?1),?3)
+                            """
+                            guard sqlite3_prepare_v2(sqlite, metaSql, -1, &metaStmt, nil) == SQLITE_OK else {
+                                return false
+                            }
+                            bind(item.ym, at: 1, to: metaStmt)
+                            bind(item.fp, at: 2, to: metaStmt)
+                            sqlite3_bind_int64(metaStmt, 3, nowSec)
+                            return sqlite3_step(metaStmt) == SQLITE_DONE
+                        }
+                        if ok {
+                            let postChanges = sqlite3_total_changes(sqlite)
+                            let postDataVersion = scalar("PRAGMA data_version")
+                            historicalMonthFastStamp[item.ym] = (postChanges, postDataVersion, lastfmFrom)
+                        }
+                    }
+                    let finalChanges = sqlite3_total_changes(sqlite)
+                    let finalDataVersion = scalar("PRAGMA data_version")
+                    for ym in uniqueMonths {
+                        if historicalMonthFastStamp[ym] != nil {
+                            historicalMonthFastStamp[ym] = (finalChanges, finalDataVersion, lastfmFrom)
+                        }
+                    }
+                }
+            }
+        }
+
+        let mPlaceholders = uniqueMonths.map { _ in "?" }.joined(separator: ",")
+        let tPlaceholders = focusIDs.map { _ in "?" }.joined(separator: ",")
+        let rows = queryRows("""
+            SELECT period, track_id, rank FROM historical_month_rank_cache
+            WHERE period IN (\(mPlaceholders)) AND track_id IN (\(tPlaceholders))
+        """, uniqueMonths + focusIDs)
+        return rows.compactMap { r in
+            guard let period = r["period"] as? String,
+                  let tid = r["track_id"] as? String,
+                  let rank = (r["rank"] as? NSNumber)?.intValue else { return nil }
+            return (period, tid, rank)
+        }
+    }
+
+    func localAllTimeTrack(trackID: String, asOf: String, lastfmFrom: String, mode: String) -> [String: Any]? {
+        let fastRow: [String: Any]? = localQueue.sync {
+            guard let sqlite else { return nil }
+            let isLiveToday = asOf == Self.vietnamDate(Int(Date().timeIntervalSince1970))
+            guard isLiveToday && ensureTrackRankingSnapshot(mode: mode, asOf: asOf, lastfmFrom: lastfmFrom) else {
+                return nil
+            }
+            let snapSql = """
+                SELECT rank,track_id,title,artist,level,plays,minutes,rank_weight,
+                  inactivity_plays,inactivity_duration_ms,ranking_plays,ranking_duration_ms
+                FROM track_ranking_snapshot WHERE mode=?1 AND track_id=?2 LIMIT 1
+            """
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(sqlite, snapSql, -1, &statement, nil) == SQLITE_OK else { return nil }
+            bind(mode, at: 1, to: statement)
+            bind(trackID, at: 2, to: statement)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return ["__not_found": true] }
+            let row: [String: Any] = [
+                "rank": integer(statement, 0) ?? 0, "track_id": text(statement, 1) ?? "",
+                "title": text(statement, 2) ?? "", "artist": (text(statement, 3) as Any?) ?? NSNull(),
+                "level": integer(statement, 4) ?? 0, "plays": integer(statement, 5) ?? 0,
+                "minutes": integer(statement, 6) ?? 0,
+                "rank_weight": sqlite3_column_double(statement, 7),
+                "inactivityPlays": sqlite3_column_double(statement, 8),
+                "inactivityDurationMs": sqlite3_column_double(statement, 9),
+                "rankingPlays": sqlite3_column_double(statement, 10),
+                "rankingDurationMs": sqlite3_column_double(statement, 11),
+            ]
+            return withEffectiveMetrics([row], from: lastfmFrom, to: asOf, grouping: .track).first
+        }
+        if let fastRow {
+            if fastRow["__not_found"] != nil { return nil }
+            return fastRow
+        }
+        return localAllTime(asOf: asOf, lastfmFrom: lastfmFrom, mode: mode, limit: 10_000)
+            .first { ($0["track_id"] as? String) == trackID }
     }
 
     func localAllTime(asOf: String, lastfmFrom: String, mode: String, limit: Int, rankOnly: Bool = false) -> [[String: Any]] {

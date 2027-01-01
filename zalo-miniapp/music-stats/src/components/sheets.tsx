@@ -3,7 +3,7 @@ import { toPng } from "html-to-image";
 import { openShareSheet, saveImageToGallery } from "zmp-sdk";
 import { Sheet } from "zmp-ui";
 import { Ctx, VM } from "@/vm";
-import { Thumb } from "./ui";
+import { Thumb, ToastBanner } from "./ui";
 import { IOS_APP } from "@/config";
 import { shareImageDataUrlInNativeApp } from "@/lib/ios-bridge";
 
@@ -150,7 +150,7 @@ export function ShareSheet({ vm, c }: { vm: VM; c: Ctx }) {
           </div>
         </div>
       </Sheet>
-      {open && c.p.toast && <div className="toast"><div>{c.p.toast}</div></div>}
+      {open && c.p.toast && <ToastBanner message={c.p.toast} onDismiss={() => c.set(() => ({ toast: "" }))} />}
     </>
   );
 }

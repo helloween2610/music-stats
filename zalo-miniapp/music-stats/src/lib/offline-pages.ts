@@ -12,7 +12,7 @@ export function offlinePageContexts(asOf: string): Ctx[] {
   const add = (screen: Screen, id: string | null = null, patch: Partial<UI> = {}) => contexts.push({
     screen, id, p: {...BASE, ...patch}, set: noop, go: noop, goTab: noop, back: noop, later: noop, ptoast: noop,
   });
-  for (const screen of ['today','recent','reconciliation','rising','top100','releaseYears','settings','unmatched','rules','playlists','topPlaylists'] as Screen[]) add(screen);
+  for (const screen of ['today','recent','reconciliation','rising','top100','releaseYears','settings','unmatched','rules','playlists','topPlaylistsAllTime','topGenres'] as Screen[]) add(screen);
   // Trend panels are independent at runtime. Include each focus explicitly so
   // web offline preparation covers them without making the default Artist
   // screen eagerly read invisible Song/Rank/Star data.

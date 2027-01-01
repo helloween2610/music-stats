@@ -7,8 +7,8 @@ import {loadMoreNotifications,loadNotifications,markNotificationsRead,notificati
 import {vnToday} from '@/lib/fmt';
 import type {Ctx} from '@/vm';
 
-const labels:Record<keyof NotificationSettings,string>={
-  songRanks:'Thay đổi hạng bài hát',starUp:'Đề xuất tăng sao',artistRanks:'Thay đổi hạng nghệ sĩ',artistRhythm:'Nghệ sĩ quá nhịp nghe',forgottenArtists:'Nghệ sĩ bị bỏ quên',releases:'Bản phát hành',dailyDigest:'Tóm tắt trong ngày',
+const labels:Partial<Record<keyof NotificationSettings,string>>={
+  songRanks:'Mốc hạng bài hát (Top 10/50/100)',artistRanks:'Hạng nghệ sĩ & chuỗi Top 10',releases:'Bản phát hành',
 };
 const groupOf=(row:NotificationItem,today:string)=>{
   const day=row.event_at.slice(0,10),delta=Math.floor((Date.parse(today+'T00:00:00Z')-Date.parse(day+'T00:00:00Z'))/86400000);

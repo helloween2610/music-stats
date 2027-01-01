@@ -31,7 +31,8 @@ const links: DesktopNavLink[] = [
   {screen:'top100', label:'Top 100 Song', path:'M9 18V5l10-2v13M9 18a3 2 0 1 1-3-2c2 0 3 1 3 2Zm10-2a3 2 0 1 1-3-2c2 0 3 1 3 2ZM9 9l10-2'},
   {screen:'periodTop', id:'albums~all', label:'Top 24 Album', path:'M4 3h16v18H4ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 12h.01'},
   {screen:'artistsAll', label:'Top 32 Artist', path:'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 8 0 0 1 16 0v2'},
-  {screen:'topPlaylists', label:'Top Playlist', path:'M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z'},
+  {screen:'topPlaylistsAllTime', label:'Top Playlist', path:'M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z'},
+  {screen:'topGenres', label:'Top 12 Genre', path:'M12 3 4 9l8 6 8-6-8-6ZM4 15l8 6 8-6'},
   {screen:'releaseYears', label:'Năm phát hành', path:'M4 20h16M6 17v-5m6 5V5m6 12V9'},
   {screen:'releases', label:'Phát hành', path:'M4 5h16v16H4ZM8 3v4m8-4v4M4 11h16m-12 4h3m2 3h3'},
   {screen:'playlists', label:'Playlist', path:'M3 5h12M3 10h12M3 15h7m8-5v9m0-9 4 1m-4 8a3 2 0 1 1-3-2c2 0 3 1 3 2'},
@@ -53,7 +54,8 @@ function macLinks(today:string): DesktopNavLink[] {
     {...linkFor('top100'),subpage:true},
     {...linkFor('artistsAll'),label:'Top 24 Artist',subpage:true},
     {...linkFor('periodTop','albums~all'),label:'Top 21 Album',subpage:true},
-    {...linkFor('topPlaylists'),label:'Top 18 Playlist',subpage:true},
+    {...linkFor('topPlaylistsAllTime'),label:'Top 18 Playlist',subpage:true},
+    {...linkFor('topGenres'),label:'Top 12 Genre',subpage:true},
     linkFor('settings'),
   ];
 }
@@ -65,7 +67,7 @@ export function DesktopNavigation({screen,id,open,today,footerAction,back,playba
   const navigationGroup=(item:DesktopNavLink):NavigationSectionId=>{
     if(item.screen==='today'||item.screen==='insights')return 'today';
     if(item.screen==='trend'||item.screen==='memories')return 'trend';
-    if(['overviewLastMonth','overviewThisMonth','overviewThisYear','overviewAllTime','top100','artistsAll','periodTop','topPlaylists'].includes(item.screen))return 'overview';
+    if(['overviewLastMonth','overviewThisMonth','overviewThisYear','overviewAllTime','top100','artistsAll','periodTop','topPlaylistsAllTime','topGenres'].includes(item.screen))return 'overview';
     if(['releaseYears','releases','savedReleases'].includes(item.screen))return 'releases';
     if(item.screen==='playlists')return 'playlists';
     return 'settings';

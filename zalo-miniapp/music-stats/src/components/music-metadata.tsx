@@ -50,7 +50,7 @@ export function SongDownloadAvailability({isCloudItem,online}:{isCloudItem?:bool
 const VISIBLE_TITLE_LONGEVITY_IDS = new Set(['Seasonal']);
 const VISIBLE_TITLE_LIFECYCLE_STATES = new Set<SongLifecycleState>(['obsession', 'peak', 'growing', 'revival', 'discovery', 'evergreen']);
 
-export function SongLongevityIcons({ trackId, rankWeight }: { trackId?: string; rankWeight?: number }) {
+export function SongLongevityIcons({ trackId, rankWeight, onCover = false }: { trackId?: string; rankWeight?: number; onCover?: boolean }) {
   const lifecycleBadge = useTrackLifecycleBadge(trackId);
   const longevityIcons = useTrackLongevityIcons(trackId).filter(
     l => VISIBLE_TITLE_LONGEVITY_IDS.has(l.id),
@@ -70,7 +70,7 @@ export function SongLongevityIcons({ trackId, rankWeight }: { trackId?: string; 
 
   return (
     <span
-      className="song-longevity-icons"
+      className={`song-longevity-icons${onCover ? ' on-cover' : ''}`}
       aria-label={ariaParts.join(' · ')}
       style={lcMeta ? { ['--lc-color' as any]: lcMeta.color } : undefined}
     >
@@ -88,7 +88,7 @@ export function SongLongevityIcons({ trackId, rankWeight }: { trackId?: string; 
           className={`song-longevity-icon is-lifecycle is-lc-${lifecycleBadge.state}`}
           title={lifecycleBadge.reason ? `${lcMeta.label} — ${lifecycleBadge.reason}` : lcMeta.label}
         >
-          <LifecycleStateIcon state={lifecycleBadge.state} size={10} />
+          <LifecycleStateIcon state={lifecycleBadge.state} size={onCover ? 11 : 10} />
         </span>
       )}
     </span>
@@ -123,7 +123,7 @@ export function SongTitle({ title, tone = 'gray', items, large = false, trackNum
     {duration && <MetadataHelp item={duration}><span className={`song-duration num tone-${duration.tone || 'gray'}`} aria-description={`Độ dài bài hát: ${duration.text}`} aria-label={`Độ dài bài hát: ${duration.text}`}>{duration.text}</span></MetadataHelp>}
     {beforeIcons}
     {!hideLongevityIcons && <SongLongevityIcons trackId={trackId} rankWeight={rankWeight}/>}
-    {!hideLongevityIcons && <CurrentStreakBadge days={resolvedStreakDays}/>}
+    <CurrentStreakBadge days={resolvedStreakDays}/>
     {availability}
     {after}
   </div>;

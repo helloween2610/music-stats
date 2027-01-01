@@ -893,15 +893,89 @@ body.ios-app:not(.mac-desktop) .screen-top100 .web-song-grid .song-row {
 .app-sheet .zaui-sheet-content { background: var(--surface); color: var(--text); border-radius: var(--radius-modal) var(--radius-modal) 0 0; }
 .sheet-body { padding: 0 var(--screen-gutter) calc(16px + var(--zaui-safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 12px; }
 .toast {
-  position: fixed; left: 0; right: 0; top: var(--zaui-safe-area-inset-top, 0px); z-index: 11; height: 44px; display: flex; align-items: center; justify-content: center; padding: 0 112px 0 92px; pointer-events: none;
-  div { min-width: 0; max-width: 100%; overflow: hidden; padding: 4px 8px; color: var(--text2); font-size: 12px; font-weight: 500; line-height: 18px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  top: calc(var(--zaui-safe-area-inset-top, 0px) + 50px);
+  z-index: 10000;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  pointer-events: none;
 }
-
-/* Keep back navigation available while the notification replaces its label. */
-.app-header.has-toast .app-header-back-label { visibility:hidden; }
-.app-header.has-toast .zaui-header-back { width:44px!important; }
-.toast.has-header-back { padding-left:38px; justify-content:flex-start; }
-.toast.has-header-back > div { padding-left:0; text-align:left; }
+.toast-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 8px 13px 8px 10px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(20, 22, 28, 0.92);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color: rgba(255, 255, 255, 0.94);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  animation: compact-in 180ms ease both;
+}
+.toast-pill.is-success {
+  border-color: rgba(134, 239, 172, 0.32);
+}
+.toast-pill.is-success .toast-icon {
+  color: #86efac;
+}
+.toast-pill.is-error {
+  border-color: rgba(248, 113, 113, 0.38);
+}
+.toast-pill.is-error .toast-icon {
+  color: #f87171;
+}
+.toast-pill.is-info {
+  border-color: rgba(245, 220, 160, 0.3);
+}
+.toast-pill.is-info .toast-icon {
+  color: #f5dca0;
+}
+.toast-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.toast-icon svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+.toast-text {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+body.browser-desktop .toast {
+  left: auto;
+  right: 18px;
+  top: 14px;
+  justify-content: flex-end;
+}
+body.browser-desktop .toast-pill {
+  max-width: min(380px, calc(100vw - 36px));
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast-pill { animation: none; }
+}
 
 // ---------- Đang tải ----------
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -1889,7 +1963,31 @@ body.ios-app :is(.screen-playlist .playlist-detail-header,.screen-album .album-d
 }
 .overview-playlist-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:0; margin:0 var(--screen-gutter) 24px; }
 .screen-loved-playlists .overview-playlist-grid { margin-inline:0; }
-.screen-topPlaylists .overview-playlist-grid { margin-inline:0; }
+.screen-topPlaylistsAllTime .overview-playlist-grid { margin-inline:0; }
+.affinity-playlist-wrap .overview-playlist-grid { grid-template-columns:repeat(3,minmax(0,1fr)); margin-inline:calc(var(--screen-gutter) * -1); }
+.affinity-playlist-wrap .overview-playlist-tile { padding-inline:8px; }
+.affinity-playlist-wrap .overview-playlist-tile.has-generated-artwork { padding-bottom:4px; }
+.affinity-playlist-wrap .overview-playlist-tile.has-generated-artwork .playlist-rank-meta { transform:translateY(-1px); }
+.affinity-playlist-wrap .overview-playlist-tile .playlist-tile-name { font-size:13px; }
+.affinity-playlist-wrap .overview-playlist-tile.has-generated-artwork .playlist-tile-name { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; -webkit-line-clamp:unset; transform:translateY(1.5px); }
+.affinity-playlist-wrap .overview-playlist-tile .music-metadata { gap:2px 4px; font-size:8px; }
+.genre-rank-grid .genre-tile { text-align:left; }
+.genre-rank-grid .genre-title-row { display:flex; align-items:center; justify-content:space-between; gap:4px; min-width:0; }
+.genre-rank-grid .genre-title-row .album-title { min-width:0; flex:1 1 auto; }
+.genre-rank-grid .genre-artist-count { flex:0 0 auto; display:inline-flex; align-items:center; gap:2px; font-size:10px; line-height:1; color:var(--text2); white-space:nowrap; }
+.genre-rank-grid .genre-artist-count svg { width:11px; height:11px; flex:none; }
+.genre-rank-grid .album-cover { aspect-ratio:1 / 1; width:100%; }
+.genre-rank-grid .album-cover > .artwork-rank,
+.genre-rank-grid .album-cover > .artwork-rank.with-change { left:6px; top:6px; right:auto; bottom:auto; }
+.genre-rank-grid .genre-cover-img,
+.genre-menu-cover .genre-cover-img { width:100%; height:100%; object-fit:cover; display:block; }
+.genre-rank-grid .album-cover.is-empty-cover,
+.genre-menu-cover.is-empty-cover { background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.06); box-sizing:border-box; }
+.genre-menu-cover { width:56px; height:56px; flex:0 0 56px; border-radius:6px; overflow:hidden; }
+@media (max-width:767px) {
+  .screen-topGenres.sc.zaui-page { overflow:hidden !important; overscroll-behavior:none; }
+  .screen-topGenres .genre-rank-grid { margin-bottom:0; }
+}
 .overview-playlist-tile { min-height:78px; height:auto; padding:7px 10px; gap:5px; justify-content:flex-start; border:0; border-radius:0; }
 .overview-playlist-tile .playlist-tile-name { font-size:14px; line-height:1.35; -webkit-line-clamp:2; }
 .overview-playlist-tile .music-metadata { margin-top:auto; font-size:var(--type-caption, 10px); gap:2px 6px; }
@@ -6280,6 +6378,26 @@ body[data-interface-version="3"] :is(.list-display-artist,.list-display-album) .
   flex: 0 0 auto;
   margin-left: 0;
 }
+.song-artwork > .song-longevity-icons.on-cover {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 2;
+  gap: 2px;
+  background: transparent;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1.2px rgba(0, 0, 0, 0.92)) drop-shadow(0 0 1px rgba(0, 0, 0, 0.85));
+}
+.song-artwork:has(> .thumb:is(:not(.has-image), .image-error)) > .song-longevity-icons.on-cover,
+.song-row.song-artwork-soft-focus:not(.is-current-native-song):not(.is-recently-played-song):not(.artwork-blur-clear) .song-artwork > .song-longevity-icons.on-cover {
+  filter: none;
+}
+.song-artwork > .song-longevity-icons.on-cover .song-longevity-icon {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  line-height: 1;
+}
 .song-config-row .song-longevity-icons {
   margin-left: 0;
 }
@@ -8425,28 +8543,53 @@ body:not(.browser-desktop) .eras-origin-card-head .eras-origin-avatars { display
 .cal-swatch.tier-4 { background: #9fd0a8; }
 .cal-swatch.tier-5 { background: #f2d88f; }
 
-/* Insights icon tabs matching Settings height (2 rows × 4 cols) + zero-gap Calendar + muted empty numbers */
+/* Insights single-row expandable icon tabs keeping tactile settings-tabs button style + zero-gap Calendar + muted empty numbers */
 .day-replay-screen .insights-icon-tabs {
-  margin: 0 0 4px;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 0 2px;
+  display: flex;
+  align-items: stretch;
   gap: 4px;
   height: auto;
+  width: 100%;
 }
 .day-replay-screen .insights-icon-tabs button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 0;
-  height: 34px;
-  padding-inline: 4px;
+  flex: 1 1 0;
+  min-width: 28px;
+  min-height: 38px;
+  padding: 4px 0 10px;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
+  gap: 0;
+}
+.day-replay-screen .insights-icon-tabs button .insights-tab-label {
+  display: none;
+}
+.day-replay-screen .insights-icon-tabs button.on {
+  flex: 0 0 auto;
+  padding: 4px 10px 10px;
+  gap: 5px;
+}
+.day-replay-screen .insights-icon-tabs button.on .insights-tab-label {
+  display: inline;
 }
 .day-replay-screen .insights-icon-tabs button svg {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+@media (min-width: 820px) {
+  .day-replay-screen .insights-icon-tabs button {
+    flex: 1 1 0;
+    padding: 4px 8px 10px;
+    gap: 5px;
+  }
+  .day-replay-screen .insights-icon-tabs button .insights-tab-label {
+    display: inline;
+  }
 }
 body.eras-gantt-landscape .screen-insights .insights-icon-tabs,
 body.eras-gantt-landscape .screen-dayReplay .insights-icon-tabs {

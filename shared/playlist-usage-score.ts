@@ -33,7 +33,7 @@ export function dailyUsagePoints(counts:Record<string,number>,now=Date.now()/100
   if(age<0||!Number.isFinite(age)||!Number.isFinite(count)||count<1)continue;
   streak=day===previousDay+1?streak+1:1;previousDay=day;
   if(age>=30)continue;
-  const value=Math.log1p(count)/Math.log(6),factor=3*Math.min(streak,15)/15,remaining=1-age/30;
+  const value=Math.log1p(count)/Math.log(6),factor=1+0.5*Math.min(Math.max(streak-1,0),6)/6,remaining=1-age/30;
   units+=value*remaining;
   baseScore+=factor*value;score+=factor*value*remaining;
  }

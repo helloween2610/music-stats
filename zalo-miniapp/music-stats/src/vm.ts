@@ -1,4 +1,5 @@
 import {attachCurrentStreaks,compactStreakRange} from './lib/song-streak';
+import { canonicalGenreName, formatGenreTitle, genreCoverUrl } from '@/lib/genre-covers';
 import {fixedAlbumCover} from '@/lib/album-cover-artwork';
 import { libraryPlayMetrics } from './lib/metadata';
 import {rawChartPlays} from './lib/raw-chart-plays';
@@ -485,6 +486,7 @@ function sampleVM(c: Ctx) {
     scoreRows: S.POINTS.slice(0, 6).map((x: Any, k: number) => ({ rank: k + 1, name: x.name, ...S.fl(x.name), score: d1(x.pts), bar: bar((x.pts / (S.POINTS[0] as Any).pts) * 100, "var(--c2)"), open: p.open === k, onTap: () => c.set((q) => ({ open: q.open === k ? -1 : k })), parts: partRows(x) })),
     top15: sd.top15.slice(0, 10).map((e: Any, k: number) => { const s = SDB[e.id]; return { rank: k + 1, title: s.t, artist: s.a || "Chưa rõ nghệ sĩ", v: vn(e.v) + " lượt", onTap: toSong(e.id) }; }),
     genres: sd.genres.map((g: Any) => ({ name: g.n, v: vn(g.v), bar: bar((g.v / sd.genres[0].v) * 100, g.k < 8 ? `var(--c${g.k + 1})` : "var(--text3)", 4) })),
+    topGenres: [] as Any[],
     albums: sd.albums.slice(0, 6).map((a: Any, k: number) => ({ rank: k + 1, title: a.t, artist: a.a, ini: ini(a.t), v: fmtH(a.v) })),
     searching, results, hasResults: results.length > 0, noResults: searching && results.length === 0,
     resultLabel: results.length ? `${results.length} kết quả` : "Kết quả",
@@ -660,7 +662,18 @@ function serverGet(c: Ctx) {
     pull("rollingSongsVisible", "/charts/songs?window=1m&limit=50&v=2", true, false, true);
   }
   // Read-only metadata enrichment against the existing API; no Version 1 backend changes.
-  if ((scr !== "today" || !!D.sum) && trendPrimaryLoaded && allTimeOverviewPrimaryLoaded && top100PrimaryLoaded && ["today", "recent", "reconciliation", "dayReplay", "insights", "memories", "overview", "top100", "artistsAll", "periodTop", "song", "artist", "album", "settings", "library", "trend", "rising", "playlists", "playlist", "topPlaylists", "releases", "savedReleases"].includes(scr)) {
+  if (scr === "topGenres") {
+    if (pull("sum", "/summary")) {
+      const asOf = D.sum.asOf || vnToday();
+      pull("ov", `/overview?scope=all&asOf=${asOf}&limit=5000&spark=v2`);
+    }
+  }
+  if (scr === "genreArtists") {
+    pull("sum", "/summary", true);
+    pull("aat", "/artists/alltime?sort=hours&limit=5000");
+    pull("ahist", "/history/artists?top=300&months=36", true);
+  }
+  if ((scr !== "today" || !!D.sum) && trendPrimaryLoaded && allTimeOverviewPrimaryLoaded && top100PrimaryLoaded && ["today", "recent", "reconciliation", "dayReplay", "insights", "memories", "overview", "top100", "artistsAll", "periodTop", "song", "artist", "album", "settings", "library", "trend", "rising", "playlists", "playlist", "topPlaylistsAllTime", "topGenres", "genreArtists", "releases", "savedReleases"].includes(scr)) {
     pull("currentStreaks","/history/current-streaks?v=3",true);
     const currentSongRanksPath = "/charts/songs?window=at&limit=5000";
     pull("currentSongRanks", currentSongRanksPath, true);
@@ -1307,7 +1320,7 @@ function mapServer(c: Ctx, D: Any) {
       o.periodOptions = { ...(o.periodOptions || {}), alh: labels.map((label: string, index: number) => ({ label: `T${label}`, period: `20${label.slice(3, 5)}-${label.slice(0, 2)}`, index })) };
     }
   }
-  if (scr === "today" || scr === "playlist" || scr === "playlists" || scr === "topPlaylists" || scr === "releases" || scr === "savedReleases") {
+  if (scr === "today" || scr === "playlist" || scr === "playlists" || scr === "topPlaylistsAllTime" || scr === "topGenres" || scr === "genreArtists" || scr === "releases" || scr === "savedReleases") {
     // Today uses nowPlayingLibrary for ranking and covers. Detailed per-song
     // metadata is only consumed by playlist and release detail screens.
     if (scr !== "today") {
@@ -1956,6 +1969,43 @@ function mapServer(c: Ctx, D: Any) {
     o.genres = gs.map((g: Any, k: number) => ({ name: cap1(g.name), detail: `${vn(g.tracks || 0)} bài · ${fmtH(effectiveHours(g))}`, v: fmtPlays(effectivePlays(g),{unit:'lượt'}), bar: bar((effectivePlays(g) / g0) * 100, k < 8 ? `var(--c${k + 1})` : "var(--text3)", 4) }));
     o.albums = (O.albums || []).slice(0, 6).map((a: Any, k: number) => ({ ak: a.artist + US + a.name, rank: a.rank ?? k + 1, title: a.name, name: a.name, artist: a.artist, ini: ini(a.name), plays: fmtPlays(effectivePlays(a)), listened: a.tracks, v: fmtH(effectiveHours(a)), onTap: () => c.go("album",albumId(a.artist,a.name)) }));
   }
+  if (scr === "topGenres") {
+    const rawGenres: Any[] = Array.isArray(D.ov?.genres) ? D.ov.genres : [];
+    const excludedGenres = new Set(["nhac viet"]);
+    const merged = new Map<string, { name: string; hours: number; plays: number; tracks: number; artists: number; mergedCount: number }>();
+    for (const g of rawGenres) {
+      const canon = canonicalGenreName(g?.name);
+      if (!canon || canon === "0" || excludedGenres.has(canon.toLowerCase())) continue;
+      const key = canon.toLowerCase();
+      const cur = merged.get(key);
+      const h = effectiveHours(g);
+      const p = effectivePlays(g);
+      const tr = Number(g.tracks || 0);
+      const ar = Number(g.artists || 0);
+      if (cur) {
+        cur.hours += h;
+        cur.plays += p;
+        cur.tracks += tr;
+        cur.artists = 0; // force exact distinct count across merged genres from library
+        cur.mergedCount += 1;
+      } else {
+        merged.set(key, { name: canon, hours: h, plays: p, tracks: tr, artists: ar, mergedCount: 1 });
+      }
+    }
+    const sorted = [...merged.values()]
+      .sort((a, b) => b.hours - a.hours || b.plays - a.plays || a.name.localeCompare(b.name));
+    o.topGenres = sorted.slice(0, 12).map((g, k) => ({
+      key: String(g.name || k),
+      rank: k + 1,
+      title: formatGenreTitle(g.name),
+      rawName: g.name,
+      img: genreCoverUrl(g.name, D.aw?.albums),
+      listening: fmtH(g.hours),
+      plays: fmtPlays(g.plays),
+      tracks: g.tracks,
+      artists: g.artists,
+    }));
+  }
   if (scr === "rising") {
     o.risingGroups = risingSongGroups(D, asOf, toSong, noop);
     o.risingAll = o.risingGroups.flatMap((g: Any) => g.rows);
@@ -2340,6 +2390,7 @@ function prepareViewLibrary(o: Any, D: Any, today: string, withNativeState: (tra
     artistImage: D.aw?.artists?.[t.album_artist || t.artist],
     album: t.album,
     albumArtist: t.album_artist || t.artist,
+    genre: t.genre,
     image: fixedAlbumCover(t.album_artist || t.artist,canonicalAlbum(t.album_artist || t.artist,t.album)) || D.aw?.tracks?.[t.id] || D.aw?.albums?.[albumKey(t)],
     libraryTrackId: t.id,
     persistentId: t.apple_pid,
@@ -2483,6 +2534,71 @@ function enrichMetadata(o: Any, D: Any, c: Ctx, liveView: boolean) {
   const {metadataRows, index, resolveTrack} = library;
   o.nowPlayingLibrary = library.nowPlayingLibrary;
   o.playlistLibrary = library.playlistLibrary;
+  if (c.screen === "genreArtists") {
+    let rawId = String(c.id || "");
+    try { rawId = decodeURIComponent(rawId); } catch {}
+    const targetGenre = canonicalGenreName(rawId).toLowerCase();
+    const genreArtistTracks = new Map<string, { name: string; tracks: number; hours: number; plays: number; lastPlayed?: string }>();
+    for (const rawTrack of metadataRows) {
+      if (canonicalGenreName(rawTrack?.genre).toLowerCase() !== targetGenre) continue;
+      const t = (rawTrack?.id && index.tracks[rawTrack.id]) || rawTrack;
+      const artistName = String(t?.album_artist || t?.artist || rawTrack?.album_artist || rawTrack?.artist || "").trim();
+      if (!artistName) continue;
+      const key = artistName.toLowerCase();
+      const cur = genreArtistTracks.get(key) || { name: artistName, tracks: 0, hours: 0, plays: 0, lastPlayed: undefined };
+      cur.tracks += 1;
+      const tPlays = Number(t?.allPlays ?? t?.plays ?? 0);
+      const tHours = Number(t?.allHours ?? (tPlays * (Number(t?.duration_s || rawTrack?.duration_s) || 0) / 3600));
+      cur.hours += tHours;
+      cur.plays += tPlays;
+      const lp = t?.lastPlayed || t?.last_played || rawTrack?.lastPlayed || rawTrack?.last_played;
+      if (lp && (!cur.lastPlayed || lp > cur.lastPlayed)) cur.lastPlayed = lp;
+      genreArtistTracks.set(key, cur);
+    }
+    const aatByKey = new Map<string, Any>();
+    for (const r of (D.aat?.rows || [])) {
+      const k = String(r?.artist || "").trim().toLowerCase();
+      if (k && !aatByKey.has(k)) aatByKey.set(k, r);
+    }
+    const nmap: Any = {};
+    ((D.atc && D.atc.rows) || []).forEach((r: Any) => { nmap[r.artist] = r.tracks; });
+    const artistBadgePoints = new Map<string, { rank: number; period: string }[]>();
+    for (const row of D.ahist?.rows || []) {
+      const candidates = [row.best, ...(row.history || [])].filter((point: Any) => point && Number.isInteger(point.rank) && point.rank > 0 && typeof point.period === "string" && point.period);
+      if (candidates.length) artistBadgePoints.set(row.artist, candidates.map((point: Any) => ({ rank: point.rank, period: per(point.period) })));
+    }
+    const combined = [...genreArtistTracks.entries()].map(([key, info]) => {
+      const aat = aatByKey.get(key);
+      const artistName = aat?.artist || info.name;
+      const hours = aat ? effectiveHours(aat) : info.hours;
+      const plays = aat ? effectivePlays(aat) : info.plays;
+      const lastPlayed = aat?.lastPlayed || info.lastPlayed;
+      const badgeRank = Number.isInteger(aat?.rank) ? aat.rank : undefined;
+      const badgeBest = (artistBadgePoints.get(artistName) || []).filter(point => point.rank !== badgeRank).reduce((best, point) => !best || point.rank < best.rank ? point : best, undefined as { rank: number; period: string } | undefined);
+      const badgeChange = badgeRank != null && badgeBest && badgeBest.rank !== badgeRank ? badgeBest.rank - badgeRank : undefined;
+      const listenedTracks = nmap[artistName] ?? info.tracks;
+      return {
+        an: artistName,
+        name: artistName,
+        hours,
+        plays,
+        allTimeRank: badgeRank,
+        allTimeChange: badgeChange,
+        allTimeComparison: badgeChange == null ? undefined : badgeBest?.period,
+        ini: ini(artistName),
+        img: D.aw?.artists?.[artistName],
+        ...flOf(aat?.flag),
+        listenedTracks,
+        lastPlayed: elapsedAgeLabel(lastPlayed),
+        lastPlayedAt: lastPlayed,
+        sub: (listenedTracks != null ? vn(listenedTracks) + " bài · " : "") + "nghe lần cuối " + elapsedAgeLabel(lastPlayed),
+        big: fmtH(hours),
+        small: fmtPlays(plays),
+        onTap: () => c.go("artist", artistName),
+      };
+    }).sort((a, b) => b.hours - a.hours || b.plays - a.plays || a.name.localeCompare(b.name));
+    o.artistRows = combined.map((row, idx) => ({ ...row, rank: idx + 1 }));
+  }
   // Semantic tracks are published in layout.tsx's useEffect to avoid render-phase store updates.
   if (o.album?.songs) o.album.songs = o.album.songs.map((song: Any) => {
     // albumView was built before detail history settled. Rehydrate each row

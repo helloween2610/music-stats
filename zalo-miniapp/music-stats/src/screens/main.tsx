@@ -31,6 +31,8 @@ import { presentCollectionPlayback, FromHereActions, appendPlaylistToQueue, play
 import { ShortcutActionIcon, ShortcutIconLabel } from '@/components/shortcut-action-icon';
 import { ShortcutSheetNav, useSheetMotion, useSheetSwipeDismiss } from '@/components/shortcut-sheet-controls';
 import { AlbumGrid } from '@/components/album-grid';
+import { invalidate, postJson } from '@/lib/api';
+import { canonicalGenreName, genreArtworkKey } from '@/lib/genre-covers';
 import { PlaylistAlbumCovers } from '@/components/playlist-album-covers';
 import { PlaylistMenuCover } from '@/components/playlist-menu-cover';
 import { fixedPlaylistCover, fixedPlaylistTile, playlistCoverSnapshot, subscribePlaylistCovers } from '@/lib/playlist-cover-artwork';
@@ -59,7 +61,7 @@ import { addDays, fmtH, fmtPlays, vn } from '@/lib/fmt';
 import { durationLabel, durationTone, elapsedAgeLabel, lastPlayedColor, ratingTone, trackMetadata } from '@/lib/metadata';
 import { songArtworkBlurTier, songPlayedWithinRecentThreshold, songPlayedWithinWindow } from '@/lib/recent-play';
 import { ListSectionScope, listDisplayStyle, listMetadataKey, orderSongTemporalMetadata, prepareListMetadata, sortSectionRows, useListDisplayPreference, useSongListVariant, useSongMetadataZones } from '@/lib/list-display';
-import { playlistSettingEventAffects, PLAYLIST_KEYWORDS_EVENT, PLAYLIST_PREFERENCES_EVENT, PLAYLIST_RANK_EXCLUDES_EVENT, PLAYLIST_RANK_HISTORY_EVENT, PLAYLIST_SNAPSHOT_EVENT, PLAYLIST_SNAPSHOT_REFRESH_EVENT, addPlaylistRankExclude, playlistSnapshotRevision, playlistLibraryRevision, buildPlaylistMetaRows, buildPlaylistRankRows, invalidatePlaylistSnapshot, isPebblePlaylistFavorite, isPlaylistFavorite, isPlaylistRankExcluded, isPlaylistSnapshotRefreshPending, loadPlaylistSnapshot, lovedPlaylists, mergePlaylistPlaybackDates, pebblePlaylistNameKey, peekPlaylistSnapshot, playlistTileToneStyle, readPlaylistRankExcludes, readPlaylistPreferences,sharedPlaylistLastPlayed,lovedPlaylistSortTime,migrateLegacyPlaylistFavorites, syncPlaylistRankingSettings, togglePlaylistFavorite, togglePlaylistHidden, togglePlaylistRankExclude, type Playlist, type PlaylistRankRow, type PlaylistSnapshot } from '@/lib/playlists';
+import { playlistSettingEventAffects, PLAYLIST_KEYWORDS_EVENT, PLAYLIST_PREFERENCES_EVENT, PLAYLIST_RANK_EXCLUDES_EVENT, PLAYLIST_RANK_HISTORY_EVENT, PLAYLIST_SNAPSHOT_EVENT, PLAYLIST_SNAPSHOT_REFRESH_EVENT, addPlaylistRankExclude, playlistSnapshotRevision, playlistLibraryRevision, buildAllTimePlaylistRankRows, buildPlaylistMetaRows, buildPlaylistRankRows, invalidatePlaylistSnapshot, isPebblePlaylistFavorite, isPlaylistFavorite, isPlaylistRankExcluded, isPlaylistSnapshotRefreshPending, loadPlaylistSnapshot, lovedPlaylists, mergePlaylistPlaybackDates, pebblePlaylistNameKey, peekPlaylistSnapshot, playlistTileToneStyle, readPlaylistRankExcludes, readPlaylistPreferences,sharedPlaylistLastPlayed,lovedPlaylistSortTime,migrateLegacyPlaylistFavorites, syncPlaylistRankingSettings, togglePlaylistFavorite, togglePlaylistHidden, togglePlaylistRankExclude, type Playlist, type PlaylistRankRow, type PlaylistSnapshot } from '@/lib/playlists';
 import { loadPlaylistFavoriteIdsInNativeApp, openPlaylistInMusicNativeApp, playPlaylistInNativeApp, publishWidgetTopPlaylistsInNativeApp, setPlaylistFavoriteInNativeApp } from '@/lib/ios-bridge';
 import { longPress } from '@/lib/long-press';
 import { bonusEventRows, bonusHours, loadBonusEvents, type BonusRow } from '@/lib/bonus';
@@ -587,8 +589,8 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
       if(key==='title'){
         const songTrackId=String(r.tid || r.id || r.track_id || '') || undefined;
         const resolvedStreak=r.currentStreakDays ?? (songTrackId ? currentSongStreakDays(songTrackId) : 0);
-        if(zone==='right')return [<span key="title" className={`song-zone-title ell tone-${songTitleTone(r)}`}>{r.title}</span>,...(macInlineConfiguredDuration?[<MetadataHelp key="duration-inline" item={configuredInlineDuration![0]}><span data-meta-key="duration" style={configuredDurationItem?.color?{color:configuredDurationItem.color}:undefined} className={`song-zone-text song-duration num tone-${configuredDurationItem?.tone||durationTone(configuredDurationSeconds,0)}`} aria-description={configuredDurationItem?.detail||configuredDurationText}>{configuredDurationText}</span></MetadataHelp>,inlineRankingInDuration&&<span key="rankingStatus-inline" className="song-ranking-status-slot">{rankingBadges}</span>,<SongLongevityIcons key="longevity-inline" trackId={songTrackId} rankWeight={r.rankWeight ?? r.rank_weight}/>,showCurrentStreakBadge&&<CurrentStreakBadge key="current-streak-inline" days={resolvedStreak}/>,<SongDownloadAvailability key="downloadAvailability-inline" isCloudItem={r.isCloudItem}/>].filter(Boolean) : [])];
-        return [<SongTitle key="title" trackId={songTrackId} rankWeight={r.rankWeight ?? r.rank_weight} hideLongevityIcons={Boolean(configuredDurationZone && !macInlineConfiguredDuration)} currentStreakDays={showCurrentStreakBadge && (macInlineConfiguredDuration || !configuredDurationZone)?resolvedStreak:0} beforeIcons={inlineRankingInDuration && macInlineConfiguredDuration ? <span className="song-ranking-status-slot">{rankingBadges}</span> : undefined} title={r.title} tone={songTitleTone(r)} items={configuredInlineDuration} availability={macInlineConfiguredDuration?downloadAvailability:undefined} trackNumber={showAlbumTrackPosition||configuredHasIndex?undefined:r.trackNumber}/>];
+        if(zone==='right')return [<span key="title" className={`song-zone-title ell tone-${songTitleTone(r)}`}>{r.title}</span>,...(macInlineConfiguredDuration?[<MetadataHelp key="duration-inline" item={configuredInlineDuration![0]}><span data-meta-key="duration" style={configuredDurationItem?.color?{color:configuredDurationItem.color}:undefined} className={`song-zone-text song-duration num tone-${configuredDurationItem?.tone||durationTone(configuredDurationSeconds,0)}`} aria-description={configuredDurationItem?.detail||configuredDurationText}>{configuredDurationText}</span></MetadataHelp>,inlineRankingInDuration&&<span key="rankingStatus-inline" className="song-ranking-status-slot">{rankingBadges}</span>,showCurrentStreakBadge&&<CurrentStreakBadge key="current-streak-inline" days={resolvedStreak}/>,<SongDownloadAvailability key="downloadAvailability-inline" isCloudItem={r.isCloudItem}/>].filter(Boolean) : [])];
+        return [<SongTitle key="title" trackId={songTrackId} rankWeight={r.rankWeight ?? r.rank_weight} hideLongevityIcons currentStreakDays={showCurrentStreakBadge && (macInlineConfiguredDuration || !configuredDurationZone)?resolvedStreak:0} beforeIcons={inlineRankingInDuration && macInlineConfiguredDuration ? <span className="song-ranking-status-slot">{rankingBadges}</span> : undefined} title={r.title} tone={songTitleTone(r)} items={configuredInlineDuration} availability={macInlineConfiguredDuration?downloadAvailability:undefined} trackNumber={showAlbumTrackPosition||configuredHasIndex?undefined:r.trackNumber}/>];
       }
       if(key==='rankingStatus')return !inlineRankingInDuration && rankingBadges?[<span key="rankingStatus" className="song-ranking-status-slot">{rankingBadges}</span>]:[];
       if(key==='index')return listIndex!=null?[<span key="index" className="song-list-index num">{listIndex}.</span>]:[];
@@ -605,7 +607,7 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
         const text=configuredDurationText;
         const durTrackId=String(r.tid || r.id || r.track_id || '') || undefined;
         const durStreak=r.currentStreakDays ?? (durTrackId ? currentSongStreakDays(durTrackId) : 0);
-        return text?[<MetadataHelp key="duration" item={item||{title:'Độ dài bài hát',text}}><span data-meta-key="duration" style={item?.color?{color:item.color}:undefined} className={`song-zone-text song-duration num tone-${item?.tone||durationTone(seconds,0)}`} aria-description={item?.detail||text}>{text}</span></MetadataHelp>,inlineRankingInDuration&&<span key="rankingStatus-duration" className="song-ranking-status-slot">{rankingBadges}</span>,<SongLongevityIcons key="longevity" trackId={durTrackId} rankWeight={r.rankWeight ?? r.rank_weight}/>,showCurrentStreakBadge&&<CurrentStreakBadge key="current-streak" days={durStreak}/>,<SongDownloadAvailability key="downloadAvailability" isCloudItem={r.isCloudItem}/>].filter(Boolean):[];
+        return text?[<MetadataHelp key="duration" item={item||{title:'Độ dài bài hát',text}}><span data-meta-key="duration" style={item?.color?{color:item.color}:undefined} className={`song-zone-text song-duration num tone-${item?.tone||durationTone(seconds,0)}`} aria-description={item?.detail||text}>{text}</span></MetadataHelp>,inlineRankingInDuration&&<span key="rankingStatus-duration" className="song-ranking-status-slot">{rankingBadges}</span>,showCurrentStreakBadge&&<CurrentStreakBadge key="current-streak" days={durStreak}/>,<SongDownloadAvailability key="downloadAvailability" isCloudItem={r.isCloudItem}/>].filter(Boolean):[];
       }
       if(key==='rankHistory')return r.spark?[<div key="rankHistory" className="rising-song-chart song-history-metadata" aria-description={r.rankHistoryNote} aria-label={r.rankHistoryNote}>{r.spark}</div>]:[];
       if(key==='artist')return r.artist?[<MetadataHelp key="artist" item={{title:'Màu nghệ sĩ',text:r.artist}}><span className={`song-zone-text ell tone-${r.artistTone||'gray'}`}>{r.artist}</span></MetadataHelp>]:[];
@@ -655,11 +657,11 @@ export const SongListRow = ({ r, right, overrideRight = false, rowAction, hideAl
   const defaultRight=playlistBadgeNode?<div className="song-right-with-playlist">{baseDefaultRight}{playlistBadgeNode}</div>:baseDefaultRight;
   const defaultRightQueueGesture=rightQueueGestureEligible&&(right==null||showPlayNext);
   return <ShortcutTarget entity={shortcutEntity} tapMenu={!r.openAppleMusicOnTap}><div data-song-variant={songVariant||undefined} className={`row song-row list-display-song${albumFileIndicator?' album-song-row':''}${offlineUnavailable?' is-offline-unavailable':''} ${r.rankTrendClass || ''}${r.rankLookup ? ' rank-lookup-song-row' : ''}${isDislikedSong(r) ? ' song-disliked' : ''} artwork-blur-${artworkBlurTier}${softFocusArtwork ? ' song-artwork-soft-focus' : ''}${isCurrentNativeSong ? ' is-current-native-song' : ''}${isRecentlyPlayedSong ? ' is-recently-played-song' : ''}`} style={listDisplayStyle(preference)} onClick={r.onTap}>
-    <div className="song-artwork"><NativeArtworkThumb ini={r.ini || r.title?.slice(0,2) || '♫'} img={fixedAlbumCover(r.albumArtist || r.album_artist || r.artist,r.album) || r.img} nativeId={nativeArtworkId} size={46} /><ArtworkRank rank={r.allTimeRank} change={r.allTimeChange} comparison={r.allTimeComparison} /></div>
+    <div className="song-artwork"><NativeArtworkThumb ini={r.ini || r.title?.slice(0,2) || '♫'} img={fixedAlbumCover(r.albumArtist || r.album_artist || r.artist,r.album) || r.img} nativeId={nativeArtworkId} size={46} /><ArtworkRank rank={r.allTimeRank} change={r.allTimeChange} comparison={r.allTimeComparison} /><SongLongevityIcons trackId={String(r.tid || r.id || r.track_id || '') || undefined} rankWeight={r.rankWeight ?? r.rank_weight} onCover /></div>
     <div className={`song-copy${twoLine?' song-copy-two-line':''}`}>
       {configuredZones?<>{renderConfiguredZone('row1')}{renderConfiguredZone('row2')}{renderConfiguredZone('row3')}</>:<>
       {!twoLine&&!hideArtist && metadataSet.has('artist') && <MetadataHelp item={{title:'Màu nghệ sĩ',text:r.artist}}><div className={`song-artist-line sub13 ell tone-${r.artistTone || 'gray'}`}>{showListRank && Number.isInteger(r.rank) && r.rank > 0 && <span className="song-list-number num">{r.rank}.</span>}<span className="ell">{r.artist}</span></div></MetadataHelp>}
-      <SongTitle trackId={String(r.tid || r.id || r.track_id || '') || undefined} rankWeight={r.rankWeight ?? r.rank_weight} currentStreakDays={showCurrentStreakBadge?r.currentStreakDays:0} title={r.title} tone={songTitleTone(r)} items={metadataSet.has('duration') ? metadata : metadata?.filter((m:Any)=>m.title!=='Độ dài bài hát')} trackNumber={showAlbumTrackPosition ? undefined : r.trackNumber} availability={metadataSet.has('duration')?downloadAvailability:undefined} beforeIcons={metadataSet.has('rankingStatus')?rankingBadges:undefined}/>
+      <SongTitle trackId={String(r.tid || r.id || r.track_id || '') || undefined} rankWeight={r.rankWeight ?? r.rank_weight} hideLongevityIcons currentStreakDays={showCurrentStreakBadge?r.currentStreakDays:0} title={r.title} tone={songTitleTone(r)} items={metadataSet.has('duration') ? metadata : metadata?.filter((m:Any)=>m.title!=='Độ dài bài hát')} trackNumber={showAlbumTrackPosition ? undefined : r.trackNumber} availability={metadataSet.has('duration')?downloadAvailability:undefined} beforeIcons={metadataSet.has('rankingStatus')?rankingBadges:undefined}/>
       {(showSecondary||!hideMetadata||!albumFileIndicator) && <div className="song-album-line">
         {showAlbumTrackPosition && Number(r.trackNumber)>0 && Number(r.albumTrackCount)>0 && <span className="song-album-track-position num" aria-description="Vị trí bài trong album">{r.trackNumber}/{r.albumTrackCount}</span>}
         {inlineArtist && <MetadataHelp item={{title:'Màu nghệ sĩ',text:r.artist}}><div className={`song-album song-inline-artist ell tone-${r.artistTone || 'gray'}`} aria-description={r.artist}>{showListRank && Number.isInteger(r.rank) && r.rank > 0 && <span className="song-list-number num">{r.rank}. </span>}{r.artist}</div></MetadataHelp>}
@@ -1500,7 +1502,7 @@ function TodayPlaylistRanks({vm,c,sections=DEFAULT_TODAY_SECTIONS}:P&{sections?:
   return <>
     <section className="today-custom-section" data-today-section="playlists" style={style('playlists')}>
     <ListSectionScope sectionKey="today.playlists">
-    <SecLink title={preference('playlists').label} link="Xem tất cả" onTap={()=>c.go('lovedPlaylists')} onHold={()=>c.go('playlists')}/>
+    <SecLink title={preference('playlists').label} link="Xem tất cả" onTap={()=>c.go('lovedPlaylists')} onHold={()=>c.go('insights','affinity:playlists')}/>
     <PlaylistRankGrid coverTitleColors rows={rows} c={c} failed={failed} snapshot={snapshot} artwork={vm.playlistArtwork || {}} library={vm.nowPlayingLibrary?.length?vm.nowPlayingLibrary:vm.playlistLibrary} refreshing={refreshing} onExclude={exclude} emptyTitle="Chưa có playlist Loved" motionCovers={!IOS_APP}/>
     </ListSectionScope>
     </section>
@@ -1718,7 +1720,6 @@ function TopPlaylistActionMenu({playlist,library,anchor,artwork,excludedIds,c,cl
         <button type="button" className={`shortcut-icon-action playlist-rank-exclude-action${rankExcluded?' is-active':''}`} disabled={!!busy} {...actionEvents} aria-pressed={rankExcluded} aria-label={rankExcluded?'Đưa lại vào ranking':'Loại khỏi ranking'} aria-description={rankExcluded?'Đưa lại vào ranking':'Loại khỏi ranking'} onClick={()=>{const intended=actionIntent.current;actionIntent.current=false;if(!intended||Date.now()<ignoreClicksUntil.current)return;const next=togglePlaylistRankExclude(playlist);setRankExcluded(next);c.ptoast(next?'Đã loại playlist khỏi ranking.':'Đã đưa playlist lại vào ranking.');}}><ShortcutIconLabel label={rankExcluded?'Đưa lại vào ranking':'Loại khỏi ranking'} kind="rankExclude"/></button>
         <ListeningPlanButton item={{kind:"playlist",id:playlist.id,title:playlist.name,image:fixedPlaylistCover(playlist)}} notify={c.ptoast}/>
         <PlaylistManagementActions playlist={playlist} close={close}/>
-        {showTopPlaylist&&<button type="button" className="shortcut-find shortcut-icon-action" disabled={!!busy} {...actionEvents} aria-label="Go to Top playlist" aria-description="Go to Top playlist" onClick={()=>{const intended=actionIntent.current;actionIntent.current=false;if(!intended||Date.now()<ignoreClicksUntil.current)return;exit(()=>{onDismiss();c.go('topPlaylists');});}}><ShortcutIconLabel label="Go to Top playlist" kind="top"/></button>}
       </div>
       <button type="button" className="shortcut-close" onClick={close}>Đóng</button>
     </div>
@@ -1730,7 +1731,7 @@ function TopPlaylistsOverview({vm,c,title,limit=0}:P&{title?:string;limit?:numbe
   const {rows,failed,exclude,snapshot,refreshing}=usePlaylistRankRows(vm,vm.isAll,rowLimit,false);
   if(!vm.isAll)return null;
   return <>
-    <SecLink title={title || `Top ${rowLimit} Playlists All time`} link="Xem tất cả" onTap={()=>c.go('topPlaylists')} />
+    <SecLink title={title || `Top ${rowLimit} Playlists All time`} link="Xem tất cả" onTap={()=>c.go('topPlaylistsAllTime')} />
     <PlaylistRankGrid coverTitleColors rows={rows} c={c} failed={failed} snapshot={snapshot} artwork={vm.playlistArtwork || {}} library={vm.nowPlayingLibrary?.length?vm.nowPlayingLibrary:vm.playlistLibrary} refreshing={refreshing} onExclude={exclude}/>
   </>;
 }
@@ -1741,6 +1742,266 @@ export function TopPlaylistsScreen({vm,c}:P) {
   return <>
     <PlaylistRankGrid coverTitleColors rows={rows} c={c} failed={failed} snapshot={snapshot} artwork={vm.playlistArtwork || {}} library={vm.nowPlayingLibrary?.length?vm.nowPlayingLibrary:vm.playlistLibrary} refreshing={refreshing} onExclude={exclude} motionCovers={!IOS_APP} autoplayMotionCovers={!IOS_APP}/>
   </>;
+}
+
+export function TopPlaylistsAllTimeScreen({vm,c}:P) {
+  const limit=MAC_DESKTOP ? MAC_PLAYLIST_ALL_TIME_LIMIT : DESKTOP_WEB ? WEB_PLAYLIST_ALL_TIME_LIMIT : MOBILE_PLAYLIST_ALL_TIME_LIMIT;
+  const {failed,exclude,snapshot,refreshing}=usePlaylistRankRows(vm,true,limit,false);
+  const library=vm.nowPlayingLibrary?.length?vm.nowPlayingLibrary:vm.playlistLibrary;
+  const excluded=readPlaylistRankExcludes();
+  const rows=useMemo(()=>{
+    if(!snapshot||!library?.length)return [] as PlaylistRankRow[];
+    return buildAllTimePlaylistRankRows(snapshot,library,limit,excluded);
+  },[snapshot,library,limit,excluded.size]);
+  return <>
+    <PlaylistRankGrid coverTitleColors rows={rows} c={c} failed={failed} snapshot={snapshot} artwork={vm.playlistArtwork || {}} library={library} refreshing={refreshing} onExclude={exclude} motionCovers={!IOS_APP} autoplayMotionCovers={!IOS_APP}/>
+    {!!rows.length&&<div className="note">Công thức All time (0–100đ, không giảm sau 30 ngày): 60% Chất lượng nội dung · 20% Giờ nghe tích lũy · 10% Độ phủ bài đã nghe · 10% Số ngày sử dụng tích lũy.</div>}
+  </>;
+}
+
+function GenreTileCard({
+  row,
+  img,
+  onTap,
+  onOpenMenu,
+}: {
+  row: Any;
+  img?: string;
+  onTap: (row: Any) => void;
+  onOpenMenu: (row: Any, anchor?: { x: number; y: number }) => void;
+}) {
+  const latest = useRef(onOpenMenu);
+  latest.current = onOpenMenu;
+  const pointerAnchor = useRef<{ x: number; y: number } | undefined>(undefined);
+  const gesture = useRef<ReturnType<typeof longPress>>();
+  if (!gesture.current) gesture.current = longPress(() => latest.current(row, MAC_DESKTOP ? pointerAnchor.current : undefined));
+  const reset = () => { gesture.current!.cancel(); };
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className="album-tile list-display-album genre-tile shortcut-target"
+      style={row.style}
+      aria-label={`#${row.rank} ${row.title} · ${row.listening}`}
+      onClick={() => {
+        if (gesture.current!.consumeClick()) return;
+        onTap(row);
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onTap(row);
+        }
+      }}
+      onContextMenu={event => {
+        event.preventDefault();
+        reset();
+        onOpenMenu(row, MAC_DESKTOP ? { x: event.clientX, y: event.clientY } : undefined);
+      }}
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0) { reset(); return; }
+        pointerAnchor.current = { x: event.clientX, y: event.clientY };
+        gesture.current!.start(event.clientX, event.clientY);
+      }}
+      onPointerMove={event => { gesture.current!.move(event.clientX, event.clientY); }}
+      onPointerUp={() => { gesture.current!.end(); }}
+      onPointerCancel={reset}
+    >
+      <div className={`album-cover${img ? '' : ' is-empty-cover'}`}>
+        {img ? <NativeArtworkThumb ini="" img={img} size={160} blurredExtension/> : null}
+        <ArtworkRank rank={row.rank} rankLabel="Hạng All time theo giờ phát"/>
+      </div>
+      <div className="album-config-row album-config-row-1 genre-title-row">
+        <div className="album-title tone-gray">{row.title}</div>
+        {row.artists > 0 && (
+          <span className="genre-artist-count num" aria-label={`${row.artists} nghệ sĩ`} title={`${row.artists} nghệ sĩ`}>
+            <ShortcutActionIcon kind="artist"/>
+            <span>{vn(row.artists)}</span>
+          </span>
+        )}
+      </div>
+      <div className="album-config-row album-config-row-2">
+        <div className="tile-metrics num">
+          <strong style={{color:'var(--accent)',fontWeight:500}}>{compactPlays(row.listening)}</strong>
+          <span style={{color:'var(--text2)'}}>{compactPlays(row.plays)}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GenreShortcutMenu({
+  row,
+  img,
+  anchor,
+  c,
+  onGenerated,
+  onDismiss,
+}: {
+  row: Any;
+  img?: string;
+  anchor?: { x: number; y: number };
+  c: Ctx;
+  onGenerated: (key: string, url: string) => void;
+  onDismiss: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const actionIntent = useRef(false);
+  const ignoreClicksUntil = useRef(Date.now() + 260);
+  const { motionProps, close } = useSheetMotion(onDismiss);
+  const swipeDismiss = useSheetSwipeDismiss(close);
+  const portalTarget = usePanePortalTarget();
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
+
+  useEffect(() => {
+    panel.current?.focus({ preventScroll: true });
+    if (!anchor || !panel.current) return;
+    const rect = panel.current.getBoundingClientRect();
+    const pad = 12;
+    const left = Math.min(Math.max(pad, anchor.x), Math.max(pad, window.innerWidth - rect.width - pad));
+    const top = Math.min(Math.max(pad, anchor.y), Math.max(pad, window.innerHeight - rect.height - pad));
+    setMenuPosition({ left, top });
+  }, [anchor]);
+
+  async function generateCover() {
+    const intended = actionIntent.current;
+    actionIntent.current = false;
+    if (!intended || Date.now() < ignoreClicksUntil.current || busy) return;
+    setBusy(true);
+    c.ptoast('Đang tạo cover bằng AI…');
+    try {
+      const result = await postJson(
+        '/genre-covers/generate',
+        { genre: row.rawName, displayName: row.title },
+        { timeoutMs: 240000 },
+      );
+      if (!result?.data?.ok || !result.data.url) {
+        throw new Error(result?.data?.message || result?.data?.error || 'Chưa tạo được cover.');
+      }
+      onGenerated(genreArtworkKey(row.rawName), result.data.url);
+      invalidate((p: string) => p.startsWith('/artwork'));
+      c.ptoast('Đã tạo và gán cover cho thể loại.');
+      close();
+    } catch (error) {
+      c.ptoast(error instanceof Error ? error.message : 'Chưa tạo được cover.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const actionEvents = {
+    onPointerDown: (event: PointerEvent) => { if (event.isPrimary && event.button === 0) actionIntent.current = true; },
+    onKeyDown: (event: KeyboardEvent) => { if (event.key === 'Enter' || event.key === ' ') actionIntent.current = true; },
+  };
+
+  return createPortal(
+    <div {...motionProps} className={`shortcut-backdrop${anchor ? ' mac-context-shortcut' : ''}`} onClick={event => { if (event.target === event.currentTarget) close(); }}>
+      <div
+        {...(anchor ? {} : swipeDismiss)}
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal={anchor ? undefined : true}
+        aria-label={`Thao tác thể loại: ${row.title}`}
+        className="shortcut-sheet"
+        style={anchor && menuPosition ? { left: menuPosition.left, top: menuPosition.top } : undefined}
+        onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); close(); } }}
+      >
+        <ShortcutSheetNav canBack back={close} close={close}/>
+        <div className="shortcut-heading playlist-menu-heading">
+          <div className={`album-cover genre-menu-cover${img ? '' : ' is-empty-cover'}`}>
+            {img ? <img className="genre-cover-img" src={img} alt=""/> : null}
+          </div>
+          <div className="playlist-menu-heading-copy">
+            <strong className="shortcut-song-title">{row.title}</strong>
+            <span className="playlist-menu-folder num">#{row.rank} · {compactPlays(row.listening)} · {compactPlays(row.plays)}</span>
+          </div>
+        </div>
+        <div className="shortcut-icon-actions" role="group" aria-label="Thao tác thể loại">
+          <button
+            type="button"
+            className="shortcut-icon-action playlist-generate-cover-action"
+            disabled={busy}
+            {...actionEvents}
+            aria-label="Tạo cover bằng AI"
+            aria-description="Tạo cover bằng AI"
+            onClick={() => void generateCover()}
+          >
+            <ShortcutIconLabel label={busy ? 'Đang tạo…' : 'Tạo cover'} kind="generate"/>
+          </button>
+        </div>
+        <button type="button" className="shortcut-close" onClick={close}>Đóng</button>
+      </div>
+    </div>,
+    portalTarget,
+  );
+}
+
+export function TopGenresScreen({vm,c}:P) {
+  const rows: Any[] = Array.isArray(vm.topGenres) ? vm.topGenres : [];
+  const preference = useListDisplayPreference('album', 'ranking');
+  const [menu, setMenu] = useState<{ row: Any; anchor?: { x: number; y: number } } | null>(null);
+  const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const library = vm.nowPlayingLibrary?.length ? vm.nowPlayingLibrary : vm.playlistLibrary;
+  const artistCountsByGenre = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    if (Array.isArray(library)) {
+      for (const t of library) {
+        const g = canonicalGenreName(t?.genre).toLowerCase();
+        const a = String(t?.album_artist || t?.artist || '').trim().toLowerCase();
+        if (!g || !a) continue;
+        let set = map.get(g);
+        if (!set) { set = new Set(); map.set(g, set); }
+        set.add(a);
+      }
+    }
+    return map;
+  }, [library]);
+  if (!rows.length) return <EmptyState title="Chưa có thể loại phù hợp" note=""/>;
+  const tileStyle = listDisplayStyle(preference);
+  return <>
+    <div className="album-grid list-display-grid genre-rank-grid" data-album-variant="ranking" style={{'--list-row-gap':`${preference.rowGap}px`} as CSSProperties}>
+      {rows.map((r: Any) => {
+        const key = genreArtworkKey(r.rawName);
+        const img = overrides[key] || r.img;
+        const artists = Number(r.artists || 0) || (artistCountsByGenre.get(canonicalGenreName(r.rawName).toLowerCase())?.size || 0);
+        return (
+          <GenreTileCard
+            key={r.key}
+            row={{ ...r, artists, style: tileStyle }}
+            img={img}
+            onTap={row => c.go('genreArtists', row.rawName)}
+            onOpenMenu={(row, anchor) => setMenu({ row, anchor })}
+          />
+        );
+      })}
+    </div>
+    {menu && (
+      <GenreShortcutMenu
+        row={menu.row}
+        img={overrides[genreArtworkKey(menu.row.rawName)] || menu.row.img}
+        anchor={menu.anchor}
+        c={c}
+        onGenerated={(key, url) => setOverrides(prev => ({ ...prev, [key]: url }))}
+        onDismiss={() => setMenu(null)}
+      />
+    )}
+  </>;
+}
+
+export function GenreArtistsScreen({ vm }: P) {
+  const rows: Any[] = Array.isArray(vm.artistRows) ? vm.artistRows : [];
+  return (
+    <>
+      {!rows.length && <EmptyState title="Chưa có nghệ sĩ phù hợp" note="" />}
+      <div className="artist-grid" style={{ marginTop: 12 }}>
+        {rows.map((r: Any, k: number) => (
+          <ArtistListRow key={r.an || k} r={r} timeFirst />
+        ))}
+      </div>
+    </>
+  );
 }
 
 function RankHistoryPanel({ vm }: { vm: VM }) {

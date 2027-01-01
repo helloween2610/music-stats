@@ -92,7 +92,8 @@ export function parentPage(page: PageTarget, tab: number, parents: PageParents):
     case "trendMonth": case "trendYear": return { screen: "trend" };
     case "savedReleases": return { screen: "releases" };
     case "periodTop": return savedParent(page,tab,parents) || { screen: page.id?.startsWith("monthSongs~") ? "today" : "overview" };
-    case "top100": case "artistsAll": case "topPlaylists": return savedParent(page,tab,parents) || { screen: "overview" };
+    case "top100": case "artistsAll": case "topPlaylistsAllTime": case "topGenres": return savedParent(page,tab,parents) || { screen: "overview" };
+    case "genreArtists": return savedParent(page,tab,parents) || { screen: "topGenres" };
     case "rising": return { screen: "trend" };
     case "playlist": return savedParent(page,tab,parents) || { screen: "playlists" };
     case "playlists": case "rules": case "unmatched": return { screen: "library" };
@@ -104,7 +105,7 @@ export function parentPage(page: PageTarget, tab: number, parents: PageParents):
 
 export function rememberParent(from: PageTarget, to: PageTarget, tab: number, parents: PageParents): PageParents {
   if (from.screen === "today" && to.screen === "periodTop") return saveParent(parents,to,from,tab);
-  if (WEB_OVERVIEW_SCOPES[from.screen] && ["periodTop","top100","artistsAll","topPlaylists"].includes(to.screen)) return saveParent(parents,to,from,tab);
+  if (WEB_OVERVIEW_SCOPES[from.screen] && ["periodTop","top100","artistsAll","topPlaylistsAllTime","topGenres","genreArtists"].includes(to.screen)) return saveParent(parents,to,from,tab);
   if (from.screen === "artist" && to.screen === "artistSongs") return saveParent(parents,to,from,tab);
   if (from.screen === "artist" && to.screen === "album") return saveParent(parents,to,from,tab);
   if (to.screen === "player") return saveParent(parents,to,from,tab);

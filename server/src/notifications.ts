@@ -14,7 +14,7 @@ export type NotificationEvent={
   title:string;body:string;priority:NotificationPriority;route:string|null;payload:Record<string,unknown>;event_at:string;
 };
 export type NotificationSettings={songRanks:boolean;starUp:boolean;artistRanks:boolean;artistRhythm:boolean;forgottenArtists:boolean;releases:boolean;dailyDigest:boolean};
-export const DEFAULT_NOTIFICATION_SETTINGS:NotificationSettings={songRanks:true,starUp:true,artistRanks:true,artistRhythm:true,forgottenArtists:true,releases:true,dailyDigest:true};
+export const DEFAULT_NOTIFICATION_SETTINGS:NotificationSettings={songRanks:true,starUp:false,artistRanks:true,artistRhythm:false,forgottenArtists:false,releases:true,dailyDigest:false};
 
 type SongRank={track_id:string;rank:number;title:string;artist:string|null};
 type PlaylistRank={key:string;rank:number;name:string;usageSessions?:number};
@@ -42,11 +42,10 @@ export function detectSongRankEvents(previous:SongRank[],current:SongRank[],day:
     const old=before.get(row.track_id);
     if(!old || old.rank<=row.rank || row.rank>100)continue;
     const rise=old.rank-row.rank;
-    const milestone=[1,10,25,50,80,100].find(limit=>old.rank>limit&&row.rank<=limit);
+    const milestone=[1,10,50,100].find(limit=>old.rank>limit&&row.rank<=limit);
     let type:string,title:string,body:string,priority:NotificationPriority='normal',fingerprint:string;
     if(milestone===1){type='song_rank_1';title='Bài hát lên hạng 1';body=`${row.title} vừa lên hạng 1 All time, từ hạng ${old.rank}.`;priority='high';fingerprint=`song:rank-1:${row.track_id}`;}
-    else if(milestone){type=milestone===100?'song_top_100':'song_rank_milestone';title=milestone===100?'Bài hát vào Top 100':`Bài hát vào Top ${milestone}`;body=`${row.title} hiện ở hạng ${row.rank} All time, tăng từ hạng ${old.rank}.`;priority=milestone<=25?'high':'normal';fingerprint=`song:milestone:${row.track_id}:${milestone}`;}
-    else if(rise>=5 || row.rank<=10&&rise>=1){type='song_rank_rise';title='Bài hát tăng hạng';body=`${row.title} tăng ${rise} bậc, hiện ở hạng ${row.rank} All time.`;fingerprint=`song:rise:${row.track_id}:${day}`;}
+    else if(milestone){type=milestone===100?'song_top_100':'song_rank_milestone';title=milestone===100?'Bài hát vào Top 100':`Bài hát vào Top ${milestone}`;body=`${row.title} hiện ở hạng ${row.rank} All time, tăng từ hạng ${old.rank}.`;priority=milestone<=10?'high':'normal';fingerprint=`song:milestone:${row.track_id}:${milestone}`;}
     else continue;
     out.push(event({fingerprint,type,entity_kind:'song',entity_id:row.track_id,title,body,priority,route:songRoute(row.track_id),
       payload:{trackId:row.track_id,title:row.title,artist:row.artist,previousRank:old.rank,rank:row.rank,rise},event_at:eventTime(day)}));
@@ -67,18 +66,18 @@ export function detectSongStreakEntryEvents(previous:SongRank[]|null,current:(So
 
 type StreakRank={entity_key:string;artist:string;album?:string;rank:number;streakDays:number;streakStart:string;streakEnd:string};
 export function detectStreakRankEvents(kind:'song'|'artist'|'album',previous:StreakRank[]|null,current:StreakRank[],day:string):NotificationEvent[]{
-  if(previous===null)return [];
-  const limit=kind==='song'?100:25,before=new Map(previous.map(row=>[row.entity_key,row]));
-  return current.filter(row=>row.rank<=limit && row.streakDays>=(kind==='song'?5:7)).flatMap(row=>{
+  if(kind==='song'||previous===null)return [];
+  const limit=10,before=new Map(previous.map(row=>[row.entity_key,row]));
+  return current.filter(row=>row.rank<=limit && row.streakDays>=7).flatMap(row=>{
     const old=before.get(row.entity_key),entry=!old || old.rank>limit;
     if(!entry && old.rank<=row.rank)return [];
-    const label=kind==='song'?row.album || row.entity_key:kind==='album'?`${row.album} — ${row.artist}`:row.artist;
-    const noun=kind==='song'?'Bài hát':kind==='artist'?'Nghệ sĩ':'Album';
+    const label=kind==='album'?`${row.album} — ${row.artist}`:row.artist;
+    const noun=kind==='artist'?'Nghệ sĩ':'Album';
     return [event({fingerprint:entry?`${kind}:streak-top-${limit}:${row.entity_key}`:`${kind}:streak-rise:${row.entity_key}:${day}:${row.rank}`,
       type:`${kind}_streak_${entry?'top_'+limit:'rank_rise'}`,entity_kind:kind,entity_id:row.entity_key,
       title:entry?`${noun} vào Top ${limit} chuỗi nghe`:`${noun} tăng hạng chuỗi nghe`,
       body:entry?`${label}: hạng ${row.rank}, chuỗi ${row.streakDays} ngày.`:`${label}: #${old.rank} → #${row.rank}, chuỗi ${row.streakDays} ngày.`,
-      priority:'normal',route:kind==='song'?songRoute(row.entity_key):kind==='artist'?artistRoute(row.artist):albumRoute(row.artist,row.album || ''),
+      priority:'normal',route:kind==='artist'?artistRoute(row.artist):albumRoute(row.artist,row.album || ''),
       payload:{artist:row.artist,title:row.album || label,rank:row.rank,previousRank:old?.rank,streakDays:row.streakDays,streakStart:row.streakStart,streakEnd:row.streakEnd},event_at:eventTime(day)})];
   });
 }
@@ -142,6 +141,8 @@ export function detectMonthlyLeaderEvent(previous:MonthLeader|null,current:Month
     payload:{artist:current.artist,previousArtist:previous.artist,scope:current.scope,asOf:day,rank:1,plays:current.plays,hours:current.hours},event_at:eventTime(day)})];
 }
 
+const isAlbumRelease=(row:Release)=>String(row.type || '').trim().toLowerCase()==='album';
+
 export function detectReleaseEvents(previous:ReleaseState|null,releases:Release[],day:string):{events:NotificationEvent[];state:ReleaseState}{
   const state:ReleaseState={},events:NotificationEvent[]=[];
   for(const row of releases){
@@ -150,8 +151,10 @@ export function detectReleaseEvents(previous:ReleaseState|null,releases:Release[
     const old=previous[row.id];
     const payload={releaseId:row.id,title:row.title,artist:row.artist,date:row.date,type:row.type,cover:row.cover,url:row.url,sources:row.sources};
     if(!old){
-      events.push(event({fingerprint:`release:new:${row.id}`,type:'release_new',entity_kind:'release',entity_id:row.id,title:'Phát hiện bản phát hành mới',
-        body:`${row.title} — ${row.artist} · ${displayDate(row.date)}.`,priority:'normal',route:albumRoute(row.artist,row.title),payload,event_at:eventTime(day)}));
+      if(isAlbumRelease(row)){
+        events.push(event({fingerprint:`release:new:${row.id}`,type:'release_new',entity_kind:'release',entity_id:row.id,title:'Phát hiện album sắp phát hành',
+          body:`${row.title} — ${row.artist} · ${displayDate(row.date)}.`,priority:'normal',route:albumRoute(row.artist,row.title),payload,event_at:eventTime(day)}));
+      }
     }else if(old.date!==row.date){
       events.push(event({fingerprint:`release:date:${row.id}:${old.date}:${row.date}`,type:'release_date_changed',entity_kind:'release',entity_id:row.id,title:'Ngày phát hành đã thay đổi',
         body:`${row.title} chuyển từ ${displayDate(old.date)} sang ${displayDate(row.date)}.`,priority:'normal',route:albumRoute(row.artist,row.title),payload:{...payload,previousDate:old.date},event_at:eventTime(day)}));
@@ -223,9 +226,9 @@ export async function saveNotificationSettings(env:Env,input:unknown):Promise<No
   return next;
 }
 
-const enabled=(settings:NotificationSettings,row:NotificationEvent)=>row.type==='star_up'?settings.starUp:row.type.startsWith('song_')?settings.songRanks
-  :(row.type==='artist_month_rank_1'||row.type.startsWith('artist_streak_'))?settings.artistRanks:row.type==='artist_overdue'?settings.artistRhythm:row.type==='artist_forgotten'?settings.forgottenArtists
-  :row.type.startsWith('release_')?settings.releases:row.type==='daily_digest'?settings.dailyDigest:true;
+const enabled=(settings:NotificationSettings,row:NotificationEvent)=>row.type==='star_up'?false:row.type.startsWith('song_')?settings.songRanks
+  :(row.type==='artist_month_rank_1'||row.type.startsWith('artist_streak_')||row.type.startsWith('album_streak_'))?settings.artistRanks:row.type==='artist_overdue'||row.type==='artist_forgotten'?false
+  :row.type.startsWith('release_')?settings.releases:row.type==='daily_digest'?false:true;
 
 export async function storeNotificationEvents(env:Env,rows:NotificationEvent[]){
   if(!rows.length)return;
@@ -281,10 +284,6 @@ export async function runListeningNotifications(env:Env,day:string){
   let rows=previous?detectSongRankEvents(previous,current,day):[];
   await statePut(env,'notification:song-ranks:v1',current);
 
-  const streakCurrent=(await songStreaks(env,day)).rows as (SongRank&{streakDays:number;streakStart:string;streakEnd:string})[];
-  const streakPrevious=await stateGet<SongRank[]>(env,'notification:song-streak-top100:v1');
-  const asSongStreak=(row:SongRank&Partial<Pick<StreakRank,'streakDays'|'streakStart'|'streakEnd'>>):StreakRank=>({...row,entity_key:row.track_id,album:row.title,artist:row.artist || '',streakDays:row.streakDays || 0,streakStart:row.streakStart || '',streakEnd:row.streakEnd || ''});
-  rows.push(...detectStreakRankEvents('song',streakPrevious?.map(asSongStreak) ?? null,streakCurrent.map(asSongStreak),day));
   const artistStreaks=(await collectionStreaks(env,day,'artists')).rows as StreakRank[];
   const albumStreaks=(await collectionStreaks(env,day,'albums')).rows as StreakRank[];
   for(const [kind,currentRows] of [['artist',artistStreaks],['album',albumStreaks]] as const){
@@ -292,12 +291,6 @@ export async function runListeningNotifications(env:Env,day:string){
     rows.push(...detectStreakRankEvents(kind,previousRows,currentRows,day));
   }
 
-  const artistDay=await stateGet<string>(env,'notification:artist-scan-day:v1');
-  if(artistDay!==day){
-    const candidates=await currentArtistCandidates(env,day),old=await stateGet<ArtistState>(env,'notification:artist-state:v1');
-    const result=detectArtistEvents(old,candidates,day);rows.push(...result.events);
-    await statePut(env,'notification:artist-state:v1',result.state);await statePut(env,'notification:artist-scan-day:v1',day);
-  }
   const scope=day.slice(0,7),monthFrom=scope+'-01';
   const leaderRow=await env.DB.prepare(artistSql('month')).bind(day,env.LASTFM_FROM,monthFrom,1).first<{artist:string;plays:number;hours:number}>();
   const leader=leaderRow?{scope,artist:leaderRow.artist,plays:Number(leaderRow.plays)||0,hours:Number(leaderRow.hours)||0}:null;
@@ -306,11 +299,8 @@ export async function runListeningNotifications(env:Env,day:string){
   if(leader)await statePut(env,'notification:artist-month-1:v1',leader);
   rows=rows.filter(row=>enabled(settings,row));
   await storeNotificationEvents(env,rows);
-  await statePut(env,'notification:song-streak-top100:v1',streakCurrent);
   await statePut(env,'notification:artist-streak-top25:v1',artistStreaks);
   await statePut(env,'notification:album-streak-top25:v1',albumStreaks);
-  await refreshStarUpNotifications(env,day);
-  if(settings.dailyDigest)await refreshDailyDigest(env,day);
   await env.DB.prepare("DELETE FROM notification_events WHERE created_at<datetime('now','-180 days')").run();
   return {created:rows.length,seeded:previous===null};
 }
@@ -321,15 +311,11 @@ export async function runReleaseNotifications(env:Env,day:string){
   const old=await stateGet<ReleaseState>(env,'notification:release-state:v1'),result=detectReleaseEvents(old,releases,day);
   await statePut(env,'notification:release-state:v1',result.state);
   const settings=await getNotificationSettings(env),rows=result.events.filter(row=>enabled(settings,row));
-  await storeNotificationEvents(env,rows);if(settings.dailyDigest)await refreshDailyDigest(env,day);
+  await storeNotificationEvents(env,rows);
   return {created:rows.length,seeded:old===null};
 }
 
 export async function listNotifications(env:Env,limit=50,before?:string|null){
-  if(!before&&env.LASTFM_FROM){
-    const day=new Date(Date.now()+7*3600000).toISOString().slice(0,10);
-    try{await refreshStarUpNotifications(env,day);}catch{console.warn('Star Up notification refresh failed; existing feed remains available.');}
-  }
   const [beforeAt,beforeId]=before?.split('\u001f')||[];
   const paged=!!beforeAt&&!!beforeId;
   const where=paged?'WHERE created_at<?1 OR (created_at=?1 AND id<?2)':'';

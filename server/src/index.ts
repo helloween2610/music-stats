@@ -60,7 +60,7 @@ import { reconcilePlays } from "./playReconciliation";
 import { localSyncDelta, localSyncManifest, localSyncSnapshot } from "./localSync";
 import { bonusEvents, bonusSettings, bonusTrackProjection, evaluateBonusForNativeEventIds, evaluateBonusSinceDate, revalidateBonusTrackMetadata, revokeBonusEvent, saveBonusSettings } from "./bonusPlays";
 import { bonusDashboard } from "./bonusDashboard";
-import { albumCoverImage, artistCoverImage, generateArtistCover, generateAlbumCover, generateAndSavePlaylistCover, listPlaylistCovers, playlistCoverImage, savePlaylistCover } from "./playlistCoverGeneration";
+import { albumCoverImage, artistCoverImage, generateArtistCover, generateAlbumCover, generateGenreCover, generateAndSavePlaylistCover, listPlaylistCovers, playlistCoverImage, savePlaylistCover } from "./playlistCoverGeneration";
 
 /** Calendar week (Mon–Sun) or month containing `asOf`; the period runs to its end. */
 function calendarPeriod(kind: "week" | "month", asOf: string) {
@@ -135,7 +135,7 @@ const json = (data: unknown, status = 200, extraHeaders: HeadersInit = {}) => {
  * The sync buttons only fetch new data; match and rules are the only user edits, and both can be redone.
  */
 const SYNC_POSTS = new Set(["/sync", "/library/sync-request"]);
-const USER_POSTS = new Set([...SYNC_POSTS, "/plays/native", "/plays/apple-counts/reconcile", "/plays/reconcile", "/library/native-sync", "/library/match", "/library/title-rules", "/settings/rules", "/settings/release-scan", "/settings/playlist-ranking", "/settings/playlist-ranking/preference", "/settings/playlist-ranking/projection", "/settings/alltime-ranking", "/settings/song-ranking", "/settings/gesture", "/settings/presentation", "/settings/random-playback", "/settings/album-favorites", "/settings/album-groups", "/settings/bonus", "/bonus/revoke", "/notifications/read", "/notifications/settings", "/playlist-covers/generate", "/album-covers/generate", "/artist-covers/generate", "/settings/artist-ranking", "/playlist-covers", "/playlist-versions", "/settings/excess-plays/reduce", "/settings/excess-plays/add", "/settings/excess-plays/ignore", "/settings/excess-plays/snapshot-baseline"]);
+const USER_POSTS = new Set([...SYNC_POSTS, "/plays/native", "/plays/apple-counts/reconcile", "/plays/reconcile", "/library/native-sync", "/library/match", "/library/title-rules", "/settings/rules", "/settings/release-scan", "/settings/playlist-ranking", "/settings/playlist-ranking/preference", "/settings/playlist-ranking/projection", "/settings/alltime-ranking", "/settings/song-ranking", "/settings/gesture", "/settings/presentation", "/settings/random-playback", "/settings/album-favorites", "/settings/album-groups", "/settings/bonus", "/bonus/revoke", "/notifications/read", "/notifications/settings", "/playlist-covers/generate", "/album-covers/generate", "/genre-covers/generate", "/artist-covers/generate", "/settings/artist-ranking", "/playlist-covers", "/playlist-versions", "/settings/excess-plays/reduce", "/settings/excess-plays/add", "/settings/excess-plays/ignore", "/settings/excess-plays/snapshot-baseline"]);
 const USER_DELETES = new Set(["/library/title-rules", "/settings/album-groups"]);
 const USER_ONLY_GETS = new Set(["/settings/song-merges", "/settings/excess-plays",
   "/settings/presentation",
@@ -330,6 +330,12 @@ async function route(req: Request, env: Env, url: URL, ctx?: ExecutionContext): 
     const body=await req.json<{artist?:unknown;album?:unknown}>().catch(()=>null);
     const result=await generateAlbumCover(env,typeof body?.artist==='string'?body.artist.trim():'',
       typeof body?.album==='string'?body.album.trim():'',url.origin);
+    return json(result,result.ok?200:result.status);
+  }
+  if(url.pathname==='/genre-covers/generate'&&req.method==='POST'){
+    const body=await req.json<{genre?:unknown;displayName?:unknown}>().catch(()=>null);
+    const result=await generateGenreCover(env,typeof body?.genre==='string'?body.genre.trim():'',
+      typeof body?.displayName==='string'?body.displayName.trim():'',url.origin);
     return json(result,result.ok?200:result.status);
   }
   if(url.pathname==='/playlist-covers/generate'&&req.method==='POST'){

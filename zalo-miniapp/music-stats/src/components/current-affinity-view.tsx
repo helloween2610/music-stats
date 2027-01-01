@@ -17,7 +17,7 @@ import { getLocalLibrary } from '@/lib/local-library';
 import { formatVnDateShort, shiftDateYmd } from '@/lib/day-replay';
 import { trackMetadata } from '@/lib/metadata';
 import { canonicalAlbum } from '@/lib/album-groups';
-import { SongListRow } from '@/screens/main';
+import { SongListRow, TopPlaylistsScreen } from '@/screens/main';
 import { SecLink } from '@/components/ui';
 import type { Ctx, VM } from '@/vm';
 
@@ -37,14 +37,20 @@ export function CurrentAffinityView({
   vm,
   c,
   compact = false,
+  initialKind = 'songs',
 }: {
   vm: VM;
   c: Ctx;
   compact?: boolean;
+  initialKind?: 'songs' | 'playlists';
 }) {
   const today = vnToday();
   const effectiveDate = today;
   const [excludeCompanion, setExcludeCompanion] = useState(false);
+  const [viewKind, setViewKind] = useState<'songs' | 'playlists'>(initialKind);
+  useEffect(() => {
+    setViewKind(initialKind);
+  }, [initialKind]);
   const [explainItem, setExplainItem] = useState<AffinityTrackItem | null>(null);
   const [formulaHelpOpen, setFormulaHelpOpen] = useState(false);
 
@@ -190,7 +196,7 @@ export function CurrentAffinityView({
   const visibleRanked = useMemo(
     () =>
       result.ranked.filter(
-        it => it.displayScore > 50 && (!excludeCompanion || !it.isCompanion),
+        it => it.displayScore > 30 && (!excludeCompanion || !it.isCompanion),
       ),
     [result.ranked, excludeCompanion],
   );
@@ -464,15 +470,17 @@ export function CurrentAffinityView({
       className="emotion-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Cách tính điểm Yêu thích hiện tại"
+      aria-label={viewKind === 'playlists' ? 'Cách tính điểm Playlist yêu thích' : 'Cách tính điểm Yêu thích hiện tại'}
       onClick={() => setFormulaHelpOpen(false)}
     >
       <div className="emotion-modal lifecycle-legend-modal" onClick={e => e.stopPropagation()}>
         <div className="emotion-modal-head">
           <div>
-            <strong>Cách tính điểm Yêu thích (0–100)</strong>
-            <div className="emotion-modal-sub">
-              Xét {AFFINITY_WINDOW_DAYS} ngày gần nhất · Cần ≥2 lượt trên ≥2 ngày và đạt trên 50đ
+            <strong>{viewKind === 'playlists' ? 'Cách tính điểm Playlist yêu thích' : 'Cách tính điểm Yêu thích (0–100)'}</strong>
+            <div className="emotion-modal-sub num">
+              {viewKind === 'playlists'
+                ? 'Top playlist yêu thích · 30 ngày Usage + Content'
+                : `${AFFINITY_WINDOW_DAYS} ngày gần nhất (${fmtShortDm(result.windowStart)}–${fmtShortDm(result.windowEnd)}) · ${vn(result.totalPlaysW30)} lượt · Chủ động ${Math.round(result.intentCoverageW30 * 100)}%${!result.hasFullW30 ? ` · Chưa đủ ${AFFINITY_WINDOW_DAYS} ngày` : ''}`}
             </div>
           </div>
           <button
@@ -484,32 +492,62 @@ export function CurrentAffinityView({
             ✕
           </button>
         </div>
-        <div className="lifecycle-legend-list">
-          {[
-            { label: 'Chủ động', weight: '40đ', color: '#86cfe0', desc: 'Kết hợp số lượt chủ động (40%, tối đa 6 lượt), tỷ lệ chủ động (30%, tối đa 60%) và số ngày chủ động quay lại (30%, tối đa 4 ngày), bán rã 7 ngày. Era Journey tính 0.3x; thiếu tín hiệu trộn mức trung tính 0.35.' },
-            { label: 'Tần suất', weight: '20đ', color: '#f2d88f', desc: 'Ngưỡng cố định (độc lập giữa các bài): 75% lượt nghe quy đổi (tối đa 12) + 25% thời lượng (tối đa 90 phút), mỗi lượt bán rã nhẹ 14 ngày. Read tính 0.5x, Sleep tính 0.2x.' },
-            { label: 'Đều đặn', weight: '10đ', color: '#9fd0a8', desc: 'Số ngày khác nhau có nghe bài ngoài Sleep trong 15 ngày — đạt tối đa từ 8 ngày trở lên.' },
-            { label: 'Liên tiếp', weight: '10đ', color: '#f2b880', desc: 'Chuỗi ngày nghe liên tiếp (ngoài Sleep) từ 2 ngày trở lên kết thúc trong W15, chuẩn hóa cố định tối đa 7 ngày và bán rã 7 ngày khi ngừng chuỗi.' },
-            { label: 'Gần đây', weight: '10đ', color: '#c4b5fd', desc: 'Tính từ lần nghe ngoài Sleep gần nhất — hôm nay đạt tối đa, càng nhiều ngày chưa nghe càng giảm (bán rã 5 ngày).' },
-            { label: 'Xu hướng', weight: '10đ', color: '#6ee7a8', desc: 'Momentum Trend: 60% (W15 vs P15) + 40% (5 ngày cuối vs 5 ngày trước đó, sàn mẫu 6 lượt) và bán rã 7 ngày.' },
-          ].map(item => (
-            <div key={item.label} className="lifecycle-legend-row">
-              <span
-                className="lifecycle-legend-icon num"
-                style={{ color: item.color, fontSize: 10, fontWeight: 700, width: 32 }}
-              >
-                {item.weight}
-              </span>
-              <div className="lifecycle-legend-copy">
-                <strong style={{ color: item.color }}>{item.label}</strong>
-                <span>{item.desc}</span>
-              </div>
+        {viewKind === 'playlists' ? (
+          <>
+            <div className="lifecycle-legend-list">
+              {[
+                { label: 'Mức dùng 30 ngày', weight: 'Usage', color: '#86cfe0', desc: 'Tính theo số bài nghe khác nhau mỗi ngày trong 30 ngày gần nhất, giảm nhẹ theo độ xa và nhân hệ số chuỗi liên tiếp 1.0× → 1.5× (tối đa 7 ngày).' },
+                { label: 'Chất lượng nội dung', weight: 'Content', color: '#f2d88f', desc: 'Tổng lượt hiệu dụng các bài trong playlist (chuẩn hóa theo quy mô playlist), giảm trùng lặp nhẹ theo c^0.3 khi một bài xuất hiện ở nhiều playlist.' },
+                { label: 'Tỷ trọng theo nhóm', weight: 'Mix', color: '#9fd0a8', desc: 'Playlist thường: 50% Content / 50% Usage · Nhóm Plt: 40% / 60% · Nhóm Best: 30% / 70%.' },
+              ].map(item => (
+                <div key={item.label} className="lifecycle-legend-row">
+                  <span
+                    className="lifecycle-legend-icon num"
+                    style={{ color: item.color, fontSize: 10, fontWeight: 700, width: 42 }}
+                  >
+                    {item.weight}
+                  </span>
+                  <div className="lifecycle-legend-copy">
+                    <strong style={{ color: item.color }}>{item.label}</strong>
+                    <span>{item.desc}</span>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        <div className="bpd-help-footnote">
-          Nhấn trực tiếp vào điểm số của từng bài để xem chi tiết điểm từng mục. Điểm Yêu thích chỉ phản ánh độ “mê” hiện tại, không ảnh hưởng BXH All-Time hay Bonus.
-        </div>
+            <div className="bpd-help-footnote">
+              Phản ánh những playlist bạn đang yêu thích và mở nghe gần đây. Để xem bảng xếp hạng lâu dài không giảm sau 30 ngày, mở Top Playlist trong menu trang.
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="lifecycle-legend-list">
+              {[
+                { label: 'Chủ động', weight: '40đ', color: '#86cfe0', desc: 'Kết hợp số lượt chủ động (40%, tối đa 6 lượt), tỷ lệ chủ động (30%, tối đa 60%) và số ngày chủ động quay lại (30%, tối đa 4 ngày), bán rã 7 ngày. Era Journey tính 0.3x; thiếu tín hiệu trộn mức trung tính 0.35.' },
+                { label: 'Tần suất', weight: '20đ', color: '#f2d88f', desc: 'Ngưỡng cố định (độc lập giữa các bài): 75% lượt nghe quy đổi (tối đa 12) + 25% thời lượng (tối đa 90 phút), mỗi lượt bán rã nhẹ 14 ngày. Read tính 0.5x, Sleep tính 0.2x.' },
+                { label: 'Đều đặn', weight: '10đ', color: '#9fd0a8', desc: 'Số ngày khác nhau có nghe bài ngoài Sleep trong 15 ngày — đạt tối đa từ 8 ngày trở lên.' },
+                { label: 'Liên tiếp', weight: '10đ', color: '#f2b880', desc: 'Chuỗi ngày nghe liên tiếp (ngoài Sleep) từ 2 ngày trở lên kết thúc trong W15, chuẩn hóa cố định tối đa 7 ngày và bán rã 7 ngày khi ngừng chuỗi.' },
+                { label: 'Gần đây', weight: '10đ', color: '#c4b5fd', desc: 'Tính từ lần nghe ngoài Sleep gần nhất — hôm nay đạt tối đa, càng nhiều ngày chưa nghe càng giảm (bán rã 5 ngày).' },
+                { label: 'Xu hướng', weight: '10đ', color: '#6ee7a8', desc: 'Momentum Trend: 60% (W15 vs P15) + 40% (5 ngày cuối vs 5 ngày trước đó, sàn mẫu 6 lượt) và bán rã 7 ngày.' },
+              ].map(item => (
+                <div key={item.label} className="lifecycle-legend-row">
+                  <span
+                    className="lifecycle-legend-icon num"
+                    style={{ color: item.color, fontSize: 10, fontWeight: 700, width: 32 }}
+                  >
+                    {item.weight}
+                  </span>
+                  <div className="lifecycle-legend-copy">
+                    <strong style={{ color: item.color }}>{item.label}</strong>
+                    <span>{item.desc}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="bpd-help-footnote">
+              Cần ≥2 lượt trên ≥2 ngày và đạt trên 30đ. Nhấn trực tiếp vào điểm số của từng bài để xem chi tiết từng mục. Điểm Yêu thích chỉ phản ánh độ “mê” hiện tại, không ảnh hưởng BXH All-Time hay Bonus.
+            </div>
+          </>
+        )}
       </div>
     </div>,
     document.body,
@@ -517,45 +555,68 @@ export function CurrentAffinityView({
 
   return (
     <div className="insights-embedded affinity-full">
-      <div className="day-replay-toolbar">
-        <div className="affinity-scope-note t3 num" style={{ margin: 0 }}>
-          {AFFINITY_WINDOW_DAYS} ngày gần nhất ({fmtShortDm(result.windowStart)}–{fmtShortDm(result.windowEnd)}) ·{' '}
-          {vn(result.totalPlaysW30)} lượt · Chủ động {Math.round(result.intentCoverageW30 * 100)}%
-          {!result.hasFullW30 && ` · Chưa đủ ${AFFINITY_WINDOW_DAYS} ngày`}
+      <div className="affinity-subbar">
+        <div className="affinity-tabs" role="tablist" aria-label="Chọn danh sách yêu thích">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewKind === 'songs'}
+            className={viewKind === 'songs' ? 'is-active' : undefined}
+            onClick={() => setViewKind('songs')}
+          >
+            Bài hát
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewKind === 'playlists'}
+            className={viewKind === 'playlists' ? 'is-active' : undefined}
+            onClick={() => setViewKind('playlists')}
+          >
+            Playlist yêu thích
+          </button>
         </div>
         <div className="otd-toolbar-right affinity-toolbar-actions">
           <button
             type="button"
             className="lifecycle-radar-help-btn is-inline"
-            aria-label="Cách tính điểm Yêu thích hiện tại"
-            title="Cách tính điểm Yêu thích hiện tại"
+            aria-label={viewKind === 'playlists' ? 'Cách tính điểm Playlist yêu thích' : 'Cách tính điểm Yêu thích hiện tại'}
+            title={viewKind === 'playlists' ? 'Cách tính điểm Playlist yêu thích' : 'Cách tính điểm Yêu thích hiện tại'}
             onClick={() => setFormulaHelpOpen(true)}
           >
             ?
           </button>
-          {usedCache && <span className="insights-cache-pill">Bản lưu</span>}
+          {viewKind === 'songs' && usedCache && <span className="insights-cache-pill">Bản lưu</span>}
         </div>
       </div>
 
-      {loading ? (
-        <div className="insights-state-box t3">
-          Đang tính điểm Yêu thích hiện tại ({formatVnDateShort(effectiveDate)})…
-        </div>
-      ) : error ? (
-        <div className="insights-state-box is-error" role="alert">
-          <p>{error}</p>
-          <button type="button" className="insights-retry-btn" onClick={() => setReloadTick(t => t + 1)}>
-            Thử lại
-          </button>
-        </div>
-      ) : activeList.length === 0 ? (
-        <div className="insights-state-box t3">
-          {`Chưa có bài nào đạt ≥2 lượt trên ≥2 ngày trong cửa sổ ${AFFINITY_WINDOW_DAYS} ngày này.`}
+      {viewKind === 'playlists' ? (
+        <div className="affinity-playlist-wrap">
+          <TopPlaylistsScreen vm={vm} c={c} />
         </div>
       ) : (
-        <div className="card song-list affinity-list">
-          {activeList.map((it, idx) => renderAffinityRow(it, idx, true))}
-        </div>
+        <>
+          {loading ? (
+            <div className="insights-state-box t3">
+              Đang tính điểm Yêu thích hiện tại ({formatVnDateShort(effectiveDate)})…
+            </div>
+          ) : error ? (
+            <div className="insights-state-box is-error" role="alert">
+              <p>{error}</p>
+              <button type="button" className="insights-retry-btn" onClick={() => setReloadTick(t => t + 1)}>
+                Thử lại
+              </button>
+            </div>
+          ) : activeList.length === 0 ? (
+            <div className="insights-state-box t3">
+              {`Chưa có bài nào đạt ≥2 lượt trên ≥2 ngày trong cửa sổ ${AFFINITY_WINDOW_DAYS} ngày này.`}
+            </div>
+          ) : (
+            <div className="card song-list affinity-list">
+              {activeList.map((it, idx) => renderAffinityRow(it, idx, true))}
+            </div>
+          )}
+        </>
       )}
 
       {explainModal}

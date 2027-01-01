@@ -95,7 +95,7 @@ test('fixed 50/50 weights apply immediately and remain fixed beyond twenty days'
     assert.equal(result.rows[0].name,'Strong content','one session cannot abruptly replace the legacy leader');
     const early=result.rows.find(item=>item.name==='Actually used');
     assert.equal(early.confidence,1);
-    assert.ok(Math.abs(early.score-(content(250,5)*.5+(1.5/15)*(1-24/30)))<1e-9);
+    assert.ok(Math.abs(early.score-(content(250,5)*.5+0.5*(1-24/30)))<1e-9);
 
     result=await api.savePlaylistRankProjection(db,projection('mac','mac',[
       row('strong','Strong content',5,500,'strong',12,2.4),
@@ -105,7 +105,7 @@ test('fixed 50/50 weights apply immediately and remain fixed beyond twenty days'
     assert.equal(result.rows[0].confidence,1);
     assert.equal(result.rows[0].globalConfidence,1);
     assert.ok(result.rows.every(r=>Math.abs(r.score-(.5*r.legacyScore+.5*r.usageScore))<1e-9));
-    assert.ok(Math.abs(result.rows.find(r=>r.localId==='used').score-(content(250,5)*.5+Array.from({length:12},(_,i)=>(1.5/15)*Math.min(i+1,15)*(1-(24-i)/30)).reduce((a,b)=>a+b,0)))<1e-9);
+    assert.ok(Math.abs(result.rows.find(r=>r.localId==='used').score-(content(250,5)*.5+Array.from({length:12},(_,i)=>0.5*(1+0.5*Math.min(i,6)/6)*(1-(24-i)/30)).reduce((a,b)=>a+b,0)))<1e-9);
   }finally{sqlite.close();}
 });
 
@@ -256,7 +256,7 @@ test('canonical Usage decays without new uploads while Content remains unchanged
   assert.ok(initial.usageScore>0);
   Date.now=()=>clock()+15*86400000;
   const halfway=(await api.getCanonicalPlaylistRanks(db)).rows[0];
-  assert.ok(Math.abs(halfway.usageScore-1.5/15)<1e-10);
+  assert.ok(Math.abs(halfway.usageScore-0.5)<1e-10);
   assert.equal(halfway.legacyScore,initial.legacyScore);
   Date.now=()=>clock()+30*86400000;
   const expired=(await api.getCanonicalPlaylistRanks(db)).rows[0];
@@ -363,7 +363,7 @@ test('canonical ranks union overlapping daily song identities across devices',as
   const result=(await api.savePlaylistRankProjection(db,projection('ios','ios',[b]))).rows[0];
   assert.equal(result.usageTrackDays['2026-11-25'],3);
   assert.deepEqual(result.usageTrackKeysByDay['2026-11-25'],['track:A','track:B','track:C']);
-  assert.ok(Math.abs(result.usageScore-(3/15)*Math.log(4)/Math.log(6))<1e-10);
+  assert.ok(Math.abs(result.usageScore-Math.log(4)/Math.log(6))<1e-10);
  }finally{sqlite.close();}
 });
 
